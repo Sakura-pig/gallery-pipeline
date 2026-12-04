@@ -1,0 +1,114 @@
+[
+  {
+    "file": "(C101) [L.P.E.G. (まる寝子)] 私は誰かの被り物 (オリジナル) [DL版].zip",
+    "event": "C101",
+    "circle": "L.P.E.G.",
+    "artist": "まる寝子",
+    "title": "私は誰かの被り物 (オリジナル)",
+    "edition": "DL版"
+  },
+  {
+    "file": "(C77) [L.P.E.G. (まる寝子)] 姦奴涼肛 (アイドルマスター ディアリースターズ) [中国翻訳].zip",
+    "event": "C77",
+    "circle": "L.P.E.G.",
+    "artist": "まる寝子",
+    "title": "姦奴涼肛 (アイドルマスター ディアリースターズ)",
+    "language": "中国翻訳"
+  },
+  {
+    "file": "[Digital Lover (なかじまゆか)] カレと私の壊れたキズナ1-3 [中国翻訳].zip",
+    "circle": "Digital Lover",
+    "artist": "なかじまゆか",
+    "title": "カレと私の壊れたキズナ1-3"
+  },
+  {
+    "file": "[まる寝子] TS(トランス)タイツ (にょたいか☆嬲り!!) [中国翻訳] [DL版].zip",
+    "circle": "まる寝子",
+    "artist": "",
+    "title": "TS(トランス)タイツ (にょたいか☆嬲り!!)"
+  },
+  {
+    "file": "[L.P.E.G. (Marneko)] Nitta Suits ~Dosukebe Body ni Nattemita~ (THE IDOLMSTER CINDERELLA GIRLS) [Chinese] [潜水员汉化] [Digital].zip",
+    "circle": "L.P.E.G.",
+    "artist": "Marneko",
+    "title": "Nitta Suits ~Dosukebe Body ni Nattemita~ (THE IDOLMSTER CINDERELLA GIRLS)",
+    "language": "Chinese",
+    "scanlator": "潜水员汉化",
+    "edition": "Digital"
+  },
+  {
+    "file": "[まる寝子] ハイブリッド·ガールフレンド 第01巻 [中国語翻訳].zip",
+    "circle": "まる寝子",
+    "title": "ハイブリッド·ガールフレンド 第01巻",
+    "language": "中国語翻訳"
+  },
+  {
+    "file": "[Circle (Artist)] Title (Series) [無修正].zip",
+    "circle": "Circle",
+    "artist": "Artist",
+    "title": "Title (Series)",
+    "uncensored": true
+  },
+  {
+    "file": "[Circle] Title #2 [DL版].zip",
+    "circle": "Circle",
+    "title": "Title #2",
+    "edition": "DL版"
+  },
+  {
+    "file": "[Circle] Title [全彩] [DL版].zip",
+    "circle": "Circle",
+    "title": "Title",
+    "color": true,
+    "edition": "DL版"
+  },
+  {
+    "file": "[CircleA (Artist1)、CircleB (Artist2)] Title.zip",
+    "circle": "CircleA",
+    "artist": "Artist1",
+    "title": "Title",
+    "needs_review": true,
+    "review_reason": "multiple_groups"
+  },
+  {
+    "file": "[Circle (Artist1、Artist2)] Title.zip",
+    "circle": "Circle",
+    "artist": "Artist1, Artist2",
+    "title": "Title"
+  },
+  {
+    "file": "No Bracket Title.zip",
+    "needs_review": true,
+    "review_reason": "no_circle_artist"
+  },
+  {
+    "file": "[Author1, Author2] Title.zip",
+    "circle": "",
+    "artist": "Author1, Author2",
+    "title": "Title"
+  },
+  {
+    "file": "[Circle] Title 【HD】 [未知].zip",
+    "circle": "Circle",
+    "title": "Title [未知]"
+  },
+  {
+    "file": "[Circle] Title 【限定】.zip",
+    "circle": "Circle",
+    "title": "Title 【限定】"
+  },
+  {
+    "file": "[Circle] Title [UnknownTag].zip",
+    "circle": "Circle",
+    "title": "Title [UnknownTag]"
+  },
+  {
+    "file": "[Circle] Title.7z",
+    "circle": "Circle",
+    "title": "Title"
+  },
+  {
+    "file": "[Circle] Title.zip.bt.xltd",
+    "excluded": true
+  }
+]

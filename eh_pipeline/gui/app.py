@@ -1,0 +1,764 @@
+# -*- coding: utf-8 -*-
+"""PySide6 GUI styled after the E-Hentai gallery list."""
+from __future__ import annotations
+
+import sys
+import webbrowser
+from typing import Any, Callable
+
+from PySide6.QtCore import QDate, QThreadPool, QTimer, Qt
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (
+    QApplication, QAbstractItemView, QComboBox, QDockWidget, QDoubleSpinBox,
+    QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+    QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+    QSpinBox, QStatusBar, QTabWidget, QTableWidget, QTableWidgetItem,
+    QToolButton, QVBoxLayout, QWidget,
+)
+
+from ..config import Config
+from .archive_page import ArchivePage
+from .datepicker import DatePicker
+from .extract_pack_page import ExtractPackPage
+from .login import LoginDialog
+from .service import Service
+from .settings import SettingsDialog
+from .tagcenter import TagCenterDialog
+from .widgets import GalleryList, ThumbCache
+from .workers import Worker
+
+CATEGORY_BUTTONS = [
+    ("同人志", "Doujinshi", "#e53935"),
+    ("漫画", "Manga", "#fb8c00"),
+    ("画师CG", "Artist CG", "#fdd835"),
+    ("游戏CG", "Game CG", "#43a047"),
+    ("杂项", "Misc", "#607d8b"),
+]
+
+STYLE = """
+QMainWindow, QWidget { background:#f4f1e6; color:#222; font-size:12px; }
+QFrame#header { background:#e8e3d3; border-bottom:1px solid #c9c1a8; }
+QFrame#filterBar { background:#eee9da; border:1px solid #d6cfb8; }
+QFrame#galleryRow { background:#fffdf5; border-bottom:1px solid #d8d0b8; }
+QFrame#galleryCard { background:#fffdf5; border:1px solid #d8d0b8; }
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+  background:#fffdf5; border:1px solid #c9c1a8; padding:4px;
+}
+QPushButton { background:#e8e3d3; border:1px solid #c9c1a8; padding:4px 10px; }
+QPushButton:hover { background:#ded7c4; }
+QPushButton:checked { border:2px solid #8a7b56; }
+QTabWidget::pane { border:1px solid #c9c1a8; background:#f4f1e6; }
+QTabBar::tab { background:#e8e3d3; padding:8px 20px; border:1px solid #d6cfb8; }
+QTabBar::tab:selected { background:#fffdf5; color:#3b5b8c; font-weight:bold; }
+QTableWidget { background:#fffdf5; alternate-background-color:#faf7ec;
+  gridline-color:#e0d8c2; selection-background-color:#dbe6f3;
+  selection-color:#222; }
+QHeaderView::section { background:#e8e3d3; padding:5px; border:0; }
+QPlainTextEdit { background:#fffdf5; color:#333; }
+QScrollArea { border:0; }
+"""
+
+
+def _table(headers: list[str]) -> QTableWidget:
+    t = QTableWidget(0, len(headers))
+    t.setHorizontalHeaderLabels(headers)
+    t.setSelectionBehavior(QAbstractItemView.SelectRows)
+    t.setSelectionMode(QAbstractItemView.SingleSelection)
+    t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    t.setAlternatingRowColors(True)
+    t.verticalHeader().setVisible(False)
+    t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+    t.horizontalHeader().setStretchLastSection(True)
+    return t
+
+
+class TagCell(QWidget):
+    def __init__(self, tags: list[str], service, limit: int = 6):
+        super().__init__()
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(3)
+        for tag in tags[:limit]:
+            text, color, tip = service.tag_display(tag)
+            lab = QLabel(text)
+            lab.setToolTip(tip)
+            lab.setStyleSheet(
+                f"background:{color}; color:#111; border-radius:3px;"
+                " padding:1px 4px; font-size:11px;"
+            )
+            layout.addWidget(lab)
+        layout.addStretch(1)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, cfg: Config):
+        super().__init__()
+        self.cfg = cfg
+        self.service = Service(cfg)
+        self.pool = QThreadPool.globalInstance()
+        self._workers: set[Worker] = set()
+        self.thumbs = ThumbCache(self.service, self)
+        self.setWindowTitle("E-Hentai Pipeline")
+        self.resize(1500, 920)
+        self.setStyleSheet(STYLE)
+
+        central = QWidget()
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._build_header())
+        self.tabs = QTabWidget()
+        root.addWidget(self.tabs, 1)
+        self.setCentralWidget(central)
+        self._build_search()
+        self._build_downloads()
+        self._build_manual()
+        self.archive_page = ArchivePage(cfg, self)
+        self.tabs.addTab(self.archive_page, "包名处理")
+        self.extract_pack_page = ExtractPackPage(cfg, self)
+        self.tabs.addTab(self.extract_pack_page, "解压/打包")
+
+        self.log_box = QPlainTextEdit()
+        self.log_box.setReadOnly(True)
+        dock = QDockWidget("日志", self)
+        dock.setWidget(self.log_box)
+        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
+        self.addDockWidget(Qt.BottomDockWidgetArea, dock)
+        dock.setMinimumHeight(120)
+
+        self.setStatusBar(QStatusBar())
+        self.statusBar().showMessage("就绪")
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh_jobs)
+        self.timer.start(5000)
+        self.refresh_jobs()
+        self.refresh_manual()
+
+    # ------------------------------------------------------------------ header
+    def _build_header(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("header")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(14, 8, 14, 8)
+        title = QLabel("E-Hentai Pipeline")
+        title.setStyleSheet("font-size:19px; font-weight:700; color:#5a4a2f;")
+        sub = QLabel("Gallery → Torrent → Library")
+        sub.setStyleSheet("color:#8a7b56;")
+        layout.addWidget(title)
+        layout.addWidget(sub)
+        layout.addStretch(1)
+        self.auth_label = QLabel(self.service.auth_hint())
+        self.auth_label.setStyleSheet("color:#6b5d3e;")
+        login = QPushButton("登录")
+        login.clicked.connect(self.on_login)
+        settings = QPushButton("设置")
+        settings.clicked.connect(self.on_settings)
+        layout.addWidget(self.auth_label)
+        layout.addWidget(login)
+        layout.addWidget(settings)
+        return bar
+
+    # ------------------------------------------------------------------ search
+    def _build_search(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+
+        bar = QFrame()
+        bar.setObjectName("filterBar")
+        bar_layout = QVBoxLayout(bar)
+        row1 = QHBoxLayout()
+        self.query = QLineEdit(str(self.cfg.get("search.default_query", "language:chinese")))
+        self.query.setMinimumWidth(360)
+        self.pages = QSpinBox()
+        self.pages.setRange(1, 50)
+        self.pages.setValue(1)
+        self.pages.setToolTip("24h/7d/自定义会按时间边界自动翻页，最多到这里")
+        scan = QPushButton("扫描")
+        scan.setStyleSheet("font-weight:bold;")
+        scan.clicked.connect(self.on_scan)
+        row1.addWidget(QLabel("搜索"))
+        row1.addWidget(self.query, 1)
+        row1.addWidget(QLabel("最多页"))
+        row1.addWidget(self.pages)
+        row1.addWidget(scan)
+        bar_layout.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        self.cat_buttons: dict[str, QPushButton] = {}
+        default_cats = set(self.cfg.get("search.categories") or [])
+        for label, value, color in CATEGORY_BUTTONS:
+            b = QPushButton(label)
+            b.setCheckable(True)
+            b.setChecked(value in default_cats)
+            b.setStyleSheet(
+                f"QPushButton {{ background:{color}; color:#111; border:1px solid #b9ad8d; }}"
+                f"QPushButton:checked {{ border:2px solid #5a4a2f; font-weight:bold; }}"
+            )
+            b.setFixedHeight(26)
+            self.cat_buttons[value] = b
+            row2.addWidget(b)
+        self.min_pages = QSpinBox()
+        self.min_pages.setRange(0, 10000)
+        self.min_pages.setValue(int(self.cfg.get("search.min_pages", 1)))
+        self.min_rating = QDoubleSpinBox()
+        self.min_rating.setRange(0, 5)
+        self.min_rating.setDecimals(2)
+        self.time_mode = QComboBox()
+        self.time_mode.addItems(["自上次扫描", "最近 24h", "最近 7d", "自定义"])
+        self.after = DatePicker("after")
+        self.before = DatePicker("before")
+        tags = QPushButton("标签中心")
+        tags.clicked.connect(self.on_tag_center)
+        self.display_mode = QComboBox()
+        self.display_mode.addItems(list(GalleryList.MODES))
+        self.display_mode.setCurrentText("紧凑 + 标签")
+        row2.addWidget(QLabel("显示"))
+        row2.addWidget(self.display_mode)
+        row2.addWidget(QLabel("最少页"))
+        row2.addWidget(self.min_pages)
+        row2.addWidget(QLabel("评分≥"))
+        row2.addWidget(self.min_rating)
+        row2.addWidget(QLabel("时间"))
+        row2.addWidget(self.time_mode)
+        row2.addWidget(self.after)
+        row2.addWidget(self.before)
+        row2.addWidget(tags)
+        row2.addStretch(1)
+        bar_layout.addLayout(row2)
+        layout.addWidget(bar)
+
+        self.gallery_list = GalleryList(
+            self.service, self.thumbs,
+            on_collect=self.on_collect,
+            on_download=self.on_enqueue,
+            on_open=self.on_open,
+        )
+        self.display_mode.currentTextChanged.connect(self.gallery_list.set_mode)
+        layout.addWidget(self.gallery_list, 1)
+
+        bottom = QHBoxLayout()
+        self.result_label = QLabel("尚未扫描")
+        bottom.addWidget(self.result_label, 1)
+        save_torrents = QPushButton("一键存种子")
+        save_torrents.setToolTip("把所有扫描结果的 .torrent 存到设置里的默认目录")
+        save_torrents.clicked.connect(lambda: self.on_save_torrents(False))
+        save_as = QPushButton("存到…")
+        save_as.setToolTip("选择目标文件夹后保存所有 .torrent")
+        save_as.clicked.connect(lambda: self.on_save_torrents(True))
+        bottom.addWidget(save_torrents)
+        bottom.addWidget(save_as)
+        clear = QPushButton("清空")
+        clear.clicked.connect(lambda: self.gallery_list.set_rows([]))
+        bottom.addWidget(clear)
+        layout.addLayout(bottom)
+        self.tabs.addTab(page, "画廊")
+
+    # --------------------------------------------------------------- downloads
+    def _build_downloads(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        bar = QHBoxLayout()
+        sync = QPushButton("同步 qB")
+        sync.clicked.connect(self.on_sync)
+        all_btn = QPushButton("全部加入下载")
+        all_btn.clicked.connect(self.on_enqueue_all)
+        refresh = QPushButton("刷新")
+        refresh.clicked.connect(self.refresh_jobs)
+        batch_thunder = QPushButton("批量挂起迅雷")
+        batch_thunder.setToolTip("把当前扫描结果中所有有种子的画廊批量送入迅雷任务组")
+        batch_thunder.clicked.connect(self.on_batch_thunder)
+        clear = QToolButton()
+        clear.setText("清空列表")
+        clear.setPopupMode(QToolButton.MenuButtonPopup)
+        menu = QMenu(clear)
+        menu.addAction("清空已完成/失败", lambda: self.on_clear_jobs(False))
+        menu.addAction("清空全部（不删 qB 任务）", lambda: self.on_clear_jobs(True))
+        clear.setMenu(menu)
+        bar.addWidget(sync)
+        bar.addWidget(all_btn)
+        bar.addWidget(refresh)
+        bar.addWidget(batch_thunder)
+        bar.addWidget(clear)
+        bar.addStretch(1)
+        layout.addLayout(bar)
+        self.job_table = _table(["ID", "GID", "标题", "状态", "进度", "速度", "错误"])
+        layout.addWidget(self.job_table, 1)
+        self.tabs.addTab(page, "下载")
+
+    # ------------------------------------------------------------------ manual
+    def _build_manual(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel("无种/死种待办"))
+        self.manual_mode = QComboBox()
+        self.manual_mode.addItems(list(GalleryList.MODES))
+        self.manual_mode.setCurrentText("紧凑 + 标签")
+        bar.addWidget(QLabel("显示"))
+        bar.addWidget(self.manual_mode)
+        bar.addStretch(1)
+        export = QPushButton("导出 CSV")
+        export.clicked.connect(self.on_export_manual)
+        nontorrent = QPushButton("无种下载")
+        nontorrent.setToolTip("归档页或 gallery-dl 单本采集")
+        nontorrent.clicked.connect(self.on_nontorrent)
+        batch_archiver = QPushButton("批量归档")
+        batch_archiver.setToolTip("批量检查官方 Archiver 大小/GP 后下载")
+        batch_archiver.clicked.connect(self.on_archiver_batch)
+        retry_archiver = QPushButton("重试归档")
+        retry_archiver.setToolTip("重置已解锁会话后重试，可能再次消耗 GP")
+        retry_archiver.clicked.connect(self.on_archiver_retry)
+        clear = QPushButton("清空待办")
+        clear.setToolTip("只清空当前 TODO 待办，不删除已下载/已跳过的历史")
+        clear.clicked.connect(self.on_clear_manual)
+        refresh = QPushButton("刷新")
+        refresh.clicked.connect(self.refresh_manual)
+        bar.addWidget(export)
+        bar.addWidget(nontorrent)
+        bar.addWidget(batch_archiver)
+        bar.addWidget(retry_archiver)
+        bar.addWidget(clear)
+        bar.addWidget(refresh)
+        layout.addLayout(bar)
+        self.manual_list = GalleryList(
+            self.service, self.thumbs,
+            on_collect=lambda gid: None,
+            on_download=lambda gid: None,
+            on_open=self.on_open_manual,
+            action_mode="manual",
+            on_secondary=self.on_manual_secondary,
+            on_nontorrent=self.on_manual_nontorrent,
+        )
+        self.manual_mode.currentTextChanged.connect(self.manual_list.set_mode)
+        layout.addWidget(self.manual_list, 1)
+        self.manual_label = QLabel("")
+        layout.addWidget(self.manual_label)
+        self.tabs.addTab(page, "无种待办")
+
+    # ------------------------------------------------------------- utilities
+    def log(self, message: str) -> None:
+        self.log_box.appendPlainText(message)
+        self.statusBar().showMessage(message[:120])
+
+    def _run(self, fn: Callable[..., Any], *args: Any,
+             on_done: Callable[[Any], None] | None = None) -> None:
+        worker = Worker(fn, *args)
+        self._workers.add(worker)
+
+        def done(r):
+            self._workers.discard(worker)
+            self.log("完成")
+            if on_done:
+                on_done(r)
+
+        def failed(e):
+            self._workers.discard(worker)
+            self.log(f"错误: {e}")
+            QMessageBox.warning(self, "错误", e[:800])
+
+        worker.signals.done.connect(done)
+        worker.signals.error.connect(failed)
+        self.pool.start(worker)
+
+    def selected_categories(self) -> set[str]:
+        return {v for v, b in self.cat_buttons.items() if b.isChecked()}
+
+    def _url(self, gid: int) -> str:
+        row = self.service.db.get_gallery(gid)
+        return f"https://e-hentai.org/g/{gid}/{row['token']}/" if row else ""
+
+    # ---------------------------------------------------------------- actions
+    def on_scan(self) -> None:
+        cats = self.selected_categories()
+        mode = ["since_last_scan", "24h", "7d", "custom"][self.time_mode.currentIndex()]
+        if mode == "custom":
+            for label, picker in (("after", self.after), ("before", self.before)):
+                text = picker.text().strip()
+                if text and not QDate.fromString(text, "yyyy-MM-dd").isValid():
+                    QMessageBox.warning(self, "日期格式", f"{label} 需要 YYYY-MM-DD")
+                    return
+        self.log(f"扫描: {self.query.text()} / {self.pages.value()} 页 / {mode}")
+        self._run(
+            self.service.scan,
+            self.query.text(), self.pages.value(), cats,
+            self.min_pages.value(), self.min_rating.value(),
+            mode, self.after.text().strip(), self.before.text().strip(),
+            on_done=self.fill_search,
+        )
+
+    def fill_search(self, result: dict[str, Any]) -> None:
+        rows = result.get("rows", [])
+        stats = result.get("stats", {})
+        self.gallery_list.set_rows(rows)
+        self.result_label.setText(
+            f"命中 {len(rows)} 个 · seen {stats.get('seen', 0)} · "
+            f"页 {stats.get('pages_fetched', 0)} · "
+            f"tag拒绝 {stats.get('tag', 0)} · time拒绝 {stats.get('time', 0)}"
+        )
+        self.log(f"扫描完成: {len(rows)} 个")
+        self.refresh_manual()
+        self.tabs.setCurrentIndex(0)
+
+    def on_collect(self, gid: int) -> None:
+        self.log(f"收集种子: {gid}")
+        self._run(self.service.collect, gid, on_done=lambda r: self.log(f"结果: {r}"))
+
+    def on_enqueue(self, gid: int) -> None:
+        self.log(f"加入下载: {gid}")
+        self._run(self.service.enqueue, gid,
+                  on_done=lambda r: (self.log(f"job: {r}"), self.refresh_jobs()))
+
+    def on_batch_thunder(self) -> None:
+        if not self.service.thunder or not self.service.thunder.available:
+            QMessageBox.warning(self, "批量迅雷", "未配置可用的 Thunder.exe，请先在设置里填写。")
+            return
+        rows = [r for r in self.gallery_list.rows if int(r.get("torrents") or 0) > 0]
+        if not rows:
+            QMessageBox.information(self, "批量迅雷", "当前扫描结果中没有带种子的画廊。")
+            return
+        answer = QMessageBox.question(
+            self, "批量挂起迅雷",
+            f"把 {len(rows)} 个有种子画廊批量发送到迅雷？\n"
+            "迅雷会打开一个任务组窗口；点“稍后查看”可批量挂起，点“立即下载”直接开始。",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        gids = [int(r["gid"]) for r in rows]
+        self.log(f"批量迅雷: {len(gids)} 个")
+        self._run(
+            self.service.send_batch_to_thunder, gids,
+            on_done=self._on_batch_thunder_done,
+        )
+
+    def _on_batch_thunder_done(self, result: dict[str, Any]) -> None:
+        self.log(
+            f"迅雷批量完成: ok {result['ok']} / skip {result['skip']} "
+            f"/ fail {result['fail']}"
+        )
+        msg = (
+            f"已发送 {result['ok']} 个，跳过 {result['skip']} 个，失败 {result['fail']} 个。\n"
+            "迅雷里会显示一个任务组；点“稍后查看”批量挂起，或“立即下载”。"
+        )
+        if result["errors"]:
+            msg += "\n\n" + "\n".join(result["errors"][:5])
+        QMessageBox.information(self, "批量挂起迅雷", msg)
+
+    def on_thunder(self, gid: int) -> None:
+        self.log(f"发送到迅雷: {gid}")
+        self._run(
+            self.service.send_to_thunder, gid,
+            on_done=lambda r: (
+                self.log(f"迅雷已打开: {r['name'][:50]} ({r['infohash'][:8]})"),
+                QMessageBox.information(
+                    self, "发送到迅雷",
+                    "已打开迅雷“新建任务”窗口。\n"
+                    "请在迅雷里确认文件并点“下载”。\n"
+                    "保存目录使用迅雷自身的默认目录设置。",
+                ),
+            ),
+        )
+
+    def on_open(self, gid: int) -> None:
+        webbrowser.open(self._url(gid))
+
+    def on_login(self) -> None:
+        dlg = LoginDialog(self.service, self)
+        if dlg.exec():
+            self.auth_label.setText(f"已登录：{dlg.account or 'ok'}")
+            self.thumbs.refresh_http()
+        else:
+            self.auth_label.setText(self.service.auth_hint())
+
+    def on_tag_center(self) -> None:
+        dlg = TagCenterDialog(self.service, self)
+        if dlg.exec() and dlg.saved:
+            self.log("标签中心已保存")
+            self.refresh_manual()
+
+    def on_settings(self) -> None:
+        dlg = SettingsDialog(self.service, self)
+        if dlg.exec():
+            self.log("程序设置已更新")
+            self.thumbs.refresh_http()
+            self.refresh_jobs()
+            self.refresh_manual()
+            self.archive_page.refresh_paths()
+            self.extract_pack_page.refresh_paths()
+            self.extract_pack_page.refresh()
+            self.auth_label.setText(self.service.auth_hint())
+
+    def on_save_torrents(self, choose_dir: bool) -> None:
+        gids = [int(r["gid"]) for r in self.gallery_list.rows
+                if int(r.get("torrents") or 0) > 0]
+        if not gids:
+            self.log("没有带种子的扫描结果可保存")
+            return
+        target = None
+        if choose_dir:
+            path = QFileDialog.getExistingDirectory(
+                self, "选择种子保存文件夹",
+                str(self.cfg.path("download.torrent_save_dir")),
+            )
+            if not path:
+                return
+            target = path
+        self.log(f"保存种子: {len(gids)} 个画廊 → {target or '默认目录'}")
+        self._run(
+            self.service.save_torrents, gids, target,
+            on_done=lambda r: self._on_saved_torrents(r),
+        )
+
+    def _on_saved_torrents(self, result: dict[str, Any]) -> None:
+        self.log(
+            f"种子保存完成: ok {result['ok']} / skip {result['skip']} / fail {result['fail']} "
+            f"→ {result['dir']}"
+        )
+        if result["errors"]:
+            self.log("失败样例: " + " | ".join(result["errors"][:5]))
+        QMessageBox.information(
+            self, "保存种子",
+            f"成功 {result['ok']} 个，跳过 {result['skip']} 个，失败 {result['fail']} 个。\n"
+            f"目录：{result['dir']}",
+        )
+
+    # --------------------------------------------------------------- downloads
+    def refresh_jobs(self) -> None:
+        rows = self.service.jobs()
+        t = self.job_table
+        t.setRowCount(0)
+        for r in rows:
+            i = t.rowCount()
+            t.insertRow(i)
+            vals = [
+                r["id"], r["gid"], r["title"], r["state"],
+                f"{r['progress'] * 100:.1f}%", f"{r['speed'] / 1024:.0f} KB/s", r["error"],
+            ]
+            for j, v in enumerate(vals):
+                t.setItem(i, j, QTableWidgetItem(str(v)))
+
+    def on_sync(self) -> None:
+        self.log("同步 qB...")
+        self._run(self.service.sync,
+                  on_done=lambda r: (self.log(f"同步: {len(r)} 条"), self.refresh_jobs()))
+
+    def on_clear_jobs(self, all_jobs: bool) -> None:
+        if all_jobs:
+            answer = QMessageBox.question(
+                self, "清空下载列表",
+                "清空所有下载记录？\n只清空界面/数据库记录，不会删除 qBittorrent 里的任务或文件。",
+            )
+            if answer != QMessageBox.Yes:
+                return
+        n = self.service.clear_jobs(all_jobs)
+        self.log(f"清空下载列表: {n} 条")
+        self.refresh_jobs()
+
+    def on_enqueue_all(self) -> None:
+        gids = self.service.ready_galleries()
+        if not gids:
+            self.log("没有 READY 的画廊")
+            return
+
+        def work():
+            out = []
+            for gid in gids:
+                try:
+                    out.append((gid, self.service.enqueue(gid)))
+                except Exception as exc:  # noqa: BLE001
+                    out.append((gid, str(exc)))
+            return out
+
+        self.log(f"批量加入: {len(gids)} 个")
+        self._run(work, on_done=lambda r: (self.log(f"批量完成: {r}"), self.refresh_jobs()))
+
+    # ------------------------------------------------------------------ manual
+    def refresh_manual(self) -> None:
+        rows = self.service.manual()
+        self.manual_list.set_rows(rows)
+        self.manual_label.setText(f"待办 {len(rows)} 条")
+
+    def on_open_manual(self, gid: int) -> None:
+        webbrowser.open(self._url(gid))
+
+    def on_nontorrent(self) -> None:
+        gid, ok = QInputDialog.getInt(self, "无种下载", "Gallery gid", 0, 1, 10**9)
+        if not ok or not gid:
+            return
+        method, ok = QInputDialog.getItem(
+            self, "无种下载", "方式",
+            ["归档页（官方，手动 GP）", "gallery-dl 采集"],
+            editable=False,
+        )
+        if not ok:
+            return
+        if method.startswith("归档页"):
+            try:
+                url = self.service.open_archiver(gid)
+                self.log(f"打开归档页: {url}")
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "归档页", str(exc))
+            return
+        range_spec, ok = QInputDialog.getText(
+            self, "gallery-dl", "页范围（可空，例如 1-50）"
+        )
+        if not ok:
+            return
+        self.log(f"gallery-dl 开始: {gid}")
+        self._run(
+            self.service.download_no_torrent, gid,
+            range_spec.strip() or None,
+            on_done=lambda r: self._nontorrent_done(gid, r),
+        )
+
+    def _nontorrent_done(self, gid: int, result) -> None:
+        self.service.remove_manual(gid)
+        self.log(f"无种下载完成，已从待办删除: {gid} -> {result.get('path')}")
+        self.refresh_manual()
+
+    def on_manual_secondary(self, gid: int, action: str) -> None:
+        if action == "downloaded":
+            self.service.mark_downloaded(gid)
+            self.service.remove_manual(gid)
+            self.log(f"已下载并删除待办: {gid}")
+        elif action == "skip":
+            self.service.skip_manual(gid)
+            self.log(f"跳过: {gid}")
+        self.refresh_manual()
+
+    def on_manual_nontorrent(self, gid: int, method: str) -> None:
+        if method == "archiver":
+            try:
+                url = self.service.open_archiver(gid)
+                self.log(f"打开归档页: {url}")
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "归档页", str(exc))
+            return
+        if method != "gp":
+            return
+        self.log(f"gallery-dl 开始: {gid}")
+        self._run(
+            self.service.download_no_torrent, gid, None,
+            on_done=lambda r: self._manual_nontorrent_done(gid, r),
+        )
+
+    def _manual_nontorrent_done(self, gid: int, result) -> None:
+        self.service.remove_manual(gid)
+        self.log(f"无种下载完成，已从待办删除: {gid} -> {result.get('path')}")
+        self.refresh_manual()
+
+    def on_archiver_batch(self) -> None:
+        gids = [int(r["gid"]) for r in self.service.manual()]
+        if not gids:
+            QMessageBox.information(self, "批量归档", "当前没有无种待办")
+            return
+        max_mb = float(self.cfg.get("download.archiver_max_size_mb", 50))
+        self.log(f"检查 Archiver：{len(gids)} 条，上限 {max_mb} MiB")
+        self._run(
+            self.service.archiver_preview, gids, max_mb,
+            on_done=lambda preview: self._archiver_preview_done(gids, max_mb, preview),
+        )
+
+    def _archiver_preview_done(self, gids: list[int], max_mb: float, preview: dict) -> None:
+        items = preview.get("items") or []
+        ready = [i for i in items if i.get("status") == "READY"]
+        if not ready:
+            QMessageBox.information(self, "批量归档", "没有可下载的原始归档")
+            return
+        lines = []
+        for i in items[:30]:
+            title = str(i.get("title") or i.get("gid"))
+            if i.get("status") == "READY":
+                lines.append(f"{title}\n  {i.get('size','?')} · {i.get('cost_gp',0)} GP")
+            elif i.get("status") == "SKIP":
+                lines.append(f"{title}\n  跳过：{i.get('error','')} ({i.get('size','?')})")
+        if len(items) > 30:
+            lines.append(f"… 其余 {len(items)-30} 条")
+        text = (
+            f"可下载 {len(ready)} 条，预计 {preview.get('total_gp',0)} GP。\n\n"
+            + "\n\n".join(lines)
+            + "\n\n继续将消耗 GP 并下载原始归档；失败项保留待办。"
+        )
+        if QMessageBox.question(self, "确认批量归档", text) != QMessageBox.StandardButton.Yes:
+            return
+        self._run(
+            self.service.archiver_batch, gids, max_mb,
+            on_done=self._archiver_batch_done,
+        )
+
+    def _archiver_batch_done(self, results: list[dict]) -> None:
+        ok = sum(1 for r in results if r.get("status") == "DOWNLOADED")
+        fail = [r for r in results if r.get("status") not in {"DOWNLOADED", "SKIP"}]
+        self.log(f"批量归档完成 {ok} 条，失败 {len(fail)} 条")
+        if fail:
+            QMessageBox.warning(
+                self, "批量归档",
+                "\n".join(f"{r.get('gid')}: {r.get('error','')}" for r in fail[:10])
+                + "\n\n可对失败项使用“重试归档”：会重置已解锁会话，可能再次消耗 GP。",
+            )
+        self.refresh_manual()
+
+    def on_archiver_retry(self) -> None:
+        gid, ok = QInputDialog.getInt(self, "重试归档", "Gallery gid", 0, 1, 10**9)
+        if not ok or not gid:
+            return
+        if QMessageBox.question(
+            self, "确认重试归档",
+            "将先取消当前已解锁的归档会话，再重新下载原始档案。\n"
+            "这可能再次消耗 GP，确认继续？",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.log(f"重试归档: {gid}")
+        self._run(
+            self.service.archiver_retry, gid,
+            on_done=lambda r: self._archiver_retry_done(gid, r),
+        )
+
+    def _archiver_retry_done(self, gid: int, result: dict) -> None:
+        self.log(f"重试归档完成: {gid} -> {result.get('path')} ({result.get('error','')})")
+        self.refresh_manual()
+
+    def on_clear_manual(self) -> None:
+        answer = QMessageBox.question(
+            self, "清空待办",
+            "清空当前所有 TODO 待办？\n不会删除已下载/已跳过的历史记录。",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        n = self.service.clear_manual(False)
+        self.log(f"清空待办: {n} 条")
+        self.refresh_manual()
+
+    def on_export_manual(self) -> None:
+        path = self.cfg.path("app.data_dir") / "exports" / "manual.csv"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        n = self.service.export_manual(str(path))
+        self.log(f"导出 {n} 条 -> {path}")
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.timer.stop()
+        self.thumbs.pool.waitForDone(1500)
+        done = self.pool.waitForDone(5000)
+        # Never close sqlite under a still-running scan worker.
+        if done:
+            self.service.close()
+        super().closeEvent(event)
+
+
+def _setup_font(app: QApplication) -> None:
+    # Let Qt resolve the system UI font; avoid hard-coded Windows font paths.
+    app.setFont(QFont("Microsoft YaHei", 9))
+
+
+def run(config_path: str | None = None) -> int:
+    cfg = Config.load(config_path)
+    app = QApplication(sys.argv)
+    _setup_font(app)
+    win = MainWindow(cfg)
+    win.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())

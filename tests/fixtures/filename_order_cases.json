@@ -1,0 +1,71 @@
+[
+  {
+    "id": "prefix17_5digit",
+    "note": "固定 17 前缀 + 5 位连续序号",
+    "files": ["1700001.jpg", "1700002.jpg", "1700003.jpg"],
+    "expected_order": ["1700001.jpg", "1700002.jpg", "1700003.jpg"],
+    "expected_targets": ["00001.jpg", "00002.jpg", "00003.jpg"]
+  },
+  {
+    "id": "prefix17_6digit",
+    "note": "固定 17 前缀 + 6 位连续序号",
+    "files": ["17000001.png", "17000002.png", "17000003.png"],
+    "expected_order": ["17000001.png", "17000002.png", "17000003.png"],
+    "expected_targets": ["00001.png", "00002.png", "00003.png"]
+  },
+  {
+    "id": "zero_based",
+    "note": "0 起始，必须重编号",
+    "files": ["000.jpg", "001.jpg", "002.jpg"],
+    "expected_order": ["000.jpg", "001.jpg", "002.jpg"],
+    "expected_targets": ["00001.jpg", "00002.jpg", "00003.jpg"]
+  },
+  {
+    "id": "gap",
+    "note": "缺号，必须重编号",
+    "files": ["001.jpg", "003.jpg", "004.jpg"],
+    "expected_order": ["001.jpg", "003.jpg", "004.jpg"],
+    "expected_targets": ["00001.jpg", "00002.jpg", "00003.jpg"]
+  },
+  {
+    "id": "reverse",
+    "note": "ZIP 条目反向，按数字重排",
+    "files": ["51_51.jpg", "50_50.jpg", "01_01.jpg"],
+    "expected_order": ["01_01.jpg", "50_50.jpg", "51_51.jpg"],
+    "expected_targets": ["00001.jpg", "00002.jpg", "00003.jpg"]
+  },
+  {
+    "id": "mixed_ext",
+    "note": "混合扩展名，保留各自扩展名",
+    "files": ["001.png", "002.jpg", "003.webp"],
+    "expected_order": ["001.png", "002.jpg", "003.webp"],
+    "expected_targets": ["00001.png", "00002.jpg", "00003.webp"]
+  },
+  {
+    "id": "timestamp",
+    "note": "无页号，按时间戳排序",
+    "files": ["IMG_20210422_125826.jpg", "IMG_20210422_125813.jpg"],
+    "expected_order": ["IMG_20210422_125813.jpg", "IMG_20210422_125826.jpg"],
+    "expected_targets": ["00001.jpg", "00002.jpg"]
+  },
+  {
+    "id": "nested",
+    "note": "ZIP 顶层目录，扁平化",
+    "files": ["book/001.jpg", "book/002.jpg"],
+    "expected_order": ["book/001.jpg", "book/002.jpg"],
+    "expected_targets": ["00001.jpg", "00002.jpg"]
+  },
+  {
+    "id": "duplicate_number",
+    "note": "同名不同扩展/重复数字，需去重",
+    "files": ["01.jpg", "1.jpg"],
+    "expected_order": ["01.jpg", "1.jpg"],
+    "expected_targets": ["00001.jpg", "00002.jpg"]
+  },
+  {
+    "id": "long_title",
+    "note": "标题超长，输出名截断",
+    "dir_name": "[Circle (Artist)] Very Long Title Very Long Title Very Long Title Very Long Title Very Long Title Very Long Title",
+    "expected_name_max": 180
+  }
+]

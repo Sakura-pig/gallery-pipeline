@@ -1,0 +1,130 @@
+# E-Hentai pipeline configuration.
+# Copy to config.yaml and edit. Secrets can also come from env:
+#   EH_COOKIE_FILE, EH_QB_PASSWORD, EH_HTTP_PROXY
+
+app:
+  data_dir: data
+  workspace_dir: ""          # optional; subdirs 下载/待处理/归档/种子
+  work_dir: data/work
+  inbox_dir: data/inbox
+  quarantine_dir: data/quarantine
+  library_dir: library
+  torrent_dir: data/torrents
+
+network:
+  proxy: "${EH_HTTP_PROXY:-}"
+  require_proxy: false
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+  timeout_s: 30
+  search_interval_s: 3.2
+  api_batch_size: 25
+  api_pause_every: 4
+  api_pause_s: 5.5
+
+auth:
+  cookie_file: secrets/cookies.json
+  username: ""
+  password: ""
+
+search:
+  default_query: "language:chinese"
+  categories: [Doujinshi, Manga, Artist CG, Game CG]
+  min_pages: 1
+  min_rating: 0
+  max_pages_per_run: 10
+
+filters:
+  default_action: allow
+  exclude_uploaders: []          # 每项一个上传者用户名
+  time:
+    mode: since_last_scan       # since_last_scan | hours | days | absolute
+    initial_lookback_hours: 24  # first run, when no last_scan_at
+    hours: 24
+    days: 7
+    after: ""                   # absolute mode: 2026-11-01 or ISO datetime
+    before: ""
+  rules:
+    # Higher priority wins; first match is final.
+    - id: only_chinese
+      action: deny
+      priority: 1000
+      when:
+        not:
+          tag: "language:chinese"
+    - id: deny_furry
+      action: deny
+      priority: 100
+      when:
+        tag: "f:furry"
+    - id: allow_crossdress_over_yaoi
+      action: allow
+      priority: 200
+      when:
+        weighted:
+          min: 10
+          tags:
+            - {tag: "m:crossdressing", weight: 10}
+            - {tag: "m:otokonoko", weight: 10}
+            - {tag: "m:gender bender", weight: 10}
+            - {tag: "f:futanari", weight: 10}
+            - {tag: "m:yaoi", weight: 5}
+    - id: deny_yaoi_only
+      action: deny
+      priority: 150
+      when:
+        tag: "m:yaoi"
+
+download:
+  backend: qb
+  torrent_save_dir: data/torrents/all
+  qb:
+    url: "${EH_QB_URL:-http://127.0.0.1:8080}"
+    username: "${EH_QB_USER:-admin}"
+    password: "${EH_QB_PASSWORD:-}"
+    save_path: downloads/qb
+    category: eh
+    max_active: 2
+    probe_timeout_s: 90
+    stall_timeout_s: 600
+    share_ratio: 0.2
+    seed_minutes: 60
+  thunder:
+    download_dir: downloads/thunder
+    exe: ""
+  gallery_dl: ""                # optional path to gallery-dl executable
+  gallery_dl_timeout_s: 3600
+  archiver_max_size_mb: 50      # batch archiver size limit per package
+
+naming:
+  title_prefer: jpn
+  image_number_width: 5
+  keep_uncensored: true
+  aren_preset: ""
+
+archive:
+  extractor: auto                 # auto | builtin | 7z | winrar | bandizip
+  seven_zip: ""
+  winrar: ""
+  bandizip: ""
+  unar: ""
+tags:
+  db_file: data/tags/db.text.json.gz
+  show_original: true
+mytags:
+  threshold: 0
+  threshold_index: -1    # -1 = infer from positive weights; saved automatically
+pack:
+  zip_compression: deflate
+  write_comicinfo: false
+
+logging:
+  level: INFO
+  file: data/logs/ehp.log
+
+archive_processing:
+  input_dir: inbox/archives
+  work_dir: work/archives
+  output_dir: output
+  other_dir: other
+  index_dir: ""               # optional Everything .efu directory
+
