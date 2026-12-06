@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from eh_pipeline.cookie_import import (
-    from_ehentai_client, from_har, parse_cookie_text,
+    from_ehentai_client, from_har, from_har_dict, parse_cookie_text,
 )
 
 
@@ -35,6 +35,12 @@ class CookieImportTests(unittest.TestCase):
             cookies = {c["name"]: c["value"] for c in from_ehentai_client(p)}
         self.assertEqual(cookies["ipb_member_id"], "123")
         self.assertEqual(cookies["ipb_pass_hash"], "abc")
+
+
+    def test_malformed_har_sections_do_not_crash(self):
+        self.assertEqual(from_har_dict({"log": None}), [])
+        self.assertEqual(from_har_dict({"log": {"entries": [None, 1]}}), [])
+        self.assertEqual(from_har_dict([]), [])
 
 
 class TextCookieTests(unittest.TestCase):

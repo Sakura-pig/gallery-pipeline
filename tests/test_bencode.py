@@ -19,6 +19,10 @@ class BencodeTests(unittest.TestCase):
         with self.assertRaises(BencodeError):
             bdecode(b"i1")
 
+    def test_boolean_is_not_valid_bencode(self):
+        with self.assertRaises(BencodeError):
+            bencode(True)
+
 
 class TorrentTests(unittest.TestCase):
     def _blob(self):

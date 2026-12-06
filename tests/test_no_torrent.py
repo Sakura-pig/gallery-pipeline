@@ -30,6 +30,13 @@ class NoTorrentTests(unittest.TestCase):
         req = ArchiverBackend().request(123)
         self.assertEqual(req.url, "https://e-hentai.org/archiver.php?gid=123")
 
+    def test_archiver_url_includes_token(self):
+        req = ArchiverBackend().request(123, "a b/c")
+        self.assertEqual(
+            req.url,
+            "https://e-hentai.org/archiver.php?gid=123&token=a%20b%2Fc",
+        )
+
     def test_cookie_netscape(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = cookies_to_netscape(

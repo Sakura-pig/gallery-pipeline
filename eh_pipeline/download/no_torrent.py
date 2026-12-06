@@ -12,6 +12,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,7 +38,10 @@ class ArchiverBackend:
     BASE = "https://e-hentai.org/archiver.php?gid={gid}"
 
     def request(self, gid: int, token: str = "") -> ArchiverRequest:
-        return ArchiverRequest(gid=gid, token=token, url=self.BASE.format(gid=gid))
+        url = self.BASE.format(gid=gid)
+        if token:
+            url += "&token=" + urllib.parse.quote(token, safe="")
+        return ArchiverRequest(gid=gid, token=token, url=url)
 
     def open(self, request: ArchiverRequest) -> None:
         webbrowser.open(request.url)

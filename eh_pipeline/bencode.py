@@ -66,6 +66,8 @@ def _decode(data: bytes, i: int, depth: int) -> tuple[Any, int]:
 
 
 def bencode(obj: Any) -> bytes:
+    if isinstance(obj, bool):
+        raise BencodeError("booleans are not valid bencode values")
     if isinstance(obj, int):
         return b"i" + str(obj).encode() + b"e"
     if isinstance(obj, str):

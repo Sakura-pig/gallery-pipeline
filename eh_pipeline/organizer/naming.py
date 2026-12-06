@@ -20,7 +20,8 @@ def safe_name(name: str, max_len: int = 180) -> str:
     name = re.sub(r"\s+", " ", name).strip(" .")
     if not name:
         name = "untitled"
-    if name.upper() in {
+    stem = name.split(".", 1)[0].upper()
+    if stem in {
         "CON", "PRN", "AUX", "NUL",
         *(f"COM{i}" for i in range(1, 10)),
         *(f"LPT{i}" for i in range(1, 10)),

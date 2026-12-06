@@ -2,6 +2,7 @@
 """Configuration loading and path resolution."""
 from __future__ import annotations
 
+import copy
 import os
 import re
 from pathlib import Path
@@ -26,11 +27,37 @@ def _expand(value: Any) -> Any:
     return value
 
 
+def _restore_env_placeholders(value: Any, template: Any) -> Any:
+    """Keep ``${VAR}`` source text when saving expanded runtime config.
+
+    ``Config.load`` expands environment variables for runtime use.  Saving the
+    expanded tree would persist secrets (for example a qB password) in
+    ``config.yaml``.  Preserve the original placeholder at exactly those paths.
+    """
+    if isinstance(template, str) and _ENV_RE.search(template):
+        return template
+    if isinstance(value, dict):
+        source = template if isinstance(template, dict) else {}
+        return {
+            k: _restore_env_placeholders(v, source.get(k))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        source = template if isinstance(template, list) else []
+        return [
+            _restore_env_placeholders(v, source[i] if i < len(source) else None)
+            for i, v in enumerate(value)
+        ]
+    return value
+
+
 class Config:
-    def __init__(self, raw: dict, base_dir: Path, source_path: Path | None = None):
+    def __init__(self, raw: dict, base_dir: Path, source_path: Path | None = None,
+                 template_raw: dict | None = None):
         self.raw = raw
         self.base_dir = base_dir
         self.source_path = source_path
+        self._template_raw = copy.deepcopy(template_raw) if template_raw is not None else None
         self._ensure_defaults()
 
     @classmethod
@@ -42,8 +69,8 @@ class Config:
         path = Path(path).expanduser().resolve()
         if not path.exists():
             raise FileNotFoundError(f"config not found: {path}")
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        return cls(_expand(raw), path.parent, path)
+        template = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return cls(_expand(template), path.parent, path, template_raw=template)
 
     def save(self, path: str | Path | None = None) -> Path:
         target = Path(path) if path else self.source_path
@@ -54,9 +81,13 @@ class Config:
             target = (self.base_dir / target).resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(target.name + ".tmp")
+        payload = (
+            _restore_env_placeholders(self.raw, self._template_raw)
+            if self._template_raw is not None else self.raw
+        )
         try:
             tmp.write_text(
-                yaml.safe_dump(self.raw, allow_unicode=True, sort_keys=False),
+                yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
                 encoding="utf-8",
             )
             os.replace(tmp, target)
@@ -64,6 +95,7 @@ class Config:
             tmp.unlink(missing_ok=True)
             raise
         self.source_path = target
+        self._template_raw = copy.deepcopy(payload)
         return target
 
     def _ensure_defaults(self) -> None:

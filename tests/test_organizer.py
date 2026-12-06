@@ -12,7 +12,7 @@ from eh_pipeline.models import GalleryMeta
 from eh_pipeline.organizer.aren import ArenPreset
 from eh_pipeline.organizer.extract import SevenZip
 from eh_pipeline.organizer.ingest import ingest_zip
-from eh_pipeline.organizer.naming import canonical_name, plan_image_names
+from eh_pipeline.organizer.naming import canonical_name, plan_image_names, safe_name
 from eh_pipeline.organizer.pack import pack_images
 
 AREN = Path(os.environ["EHP_AREN_PRESET"]) if os.environ.get("EHP_AREN_PRESET") else None
@@ -58,6 +58,11 @@ class NamingTests(unittest.TestCase):
     def test_plan_renumber(self):
         names = ["10.jpg", "2.jpg"]
         self.assertEqual(plan_image_names(names, 5), ["00001.jpg", "00002.jpg"])
+
+    def test_safe_name_reserved_device_with_extension(self):
+        self.assertTrue(safe_name("CON.txt").startswith("_CON.txt"))
+        self.assertTrue(safe_name("com1.webp").startswith("_com1.webp"))
+        self.assertEqual(safe_name("normal.zip"), "normal.zip")
 
 
 class PackTests(unittest.TestCase):

@@ -61,6 +61,17 @@ class ArchiveOpsTests(unittest.TestCase):
             result = extract_archive(archive, dest, self._cfg(tmp))
             self.assertEqual(result.status, "ERROR")
 
+    def test_builtin_extract_rejects_zip_slip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "evil.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("../escape.txt", b"x")
+            dest = root / "work" / "evil"
+            result = extract_archive(archive, dest, self._cfg(tmp))
+            self.assertEqual(result.status, "ERROR")
+            self.assertFalse((root / "escape.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

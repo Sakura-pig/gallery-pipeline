@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -194,6 +195,19 @@ class _LockedConnection:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    @contextmanager
+    def transaction(self):
+        """Run several statements atomically under the connection lock."""
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._conn
+            except Exception:
+                self._conn.rollback()
+                raise
+            else:
+                self._conn.commit()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._conn, name)
@@ -480,22 +494,27 @@ class Database:
 
     def replace_tag_prefs(self, items: list[dict]) -> None:
         rows = []
+        seen: set[str] = set()
         for item in items:
+            tag = str(item["tag"])
+            if tag in seen:
+                raise ValueError(f"duplicate tag pref: {tag}")
+            seen.add(tag)
             try:
                 weight = int(item.get("weight", 10))
             except (TypeError, ValueError):
                 weight = 10
             rows.append((
-                str(item["tag"]), weight,
+                tag, weight,
                 int(bool(item.get("watch", 0))), int(bool(item.get("hide", 0))),
                 str(item.get("color", "")),
             ))
-        self.conn.execute("DELETE FROM tag_pref")
-        self.conn.executemany(
-            "INSERT INTO tag_pref (tag, weight, watch, hide, color) VALUES (?,?,?,?,?)",
-            rows,
-        )
-        self.conn.commit()
+        with self.conn.transaction() as conn:
+            conn.execute("DELETE FROM tag_pref")
+            conn.executemany(
+                "INSERT INTO tag_pref (tag, weight, watch, hide, color) VALUES (?,?,?,?,?)",
+                rows,
+            )
 
     def audit(self, action: str, gid: int | None = None, infohash: str | None = None,
               actor: str = "system", detail: str | None = None) -> None:

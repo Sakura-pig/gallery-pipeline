@@ -28,19 +28,38 @@ def from_har(path: str | Path) -> list[dict]:
 
 def from_har_dict(data: dict) -> list[dict]:
     out: dict[tuple[str, str, str], dict] = {}
-    for entry in data.get("log", {}).get("entries", []):
-        req = entry.get("request", {})
+    if not isinstance(data, dict):
+        return []
+    log = data.get("log")
+    if not isinstance(log, dict):
+        return []
+    entries = log.get("entries")
+    if not isinstance(entries, list):
+        return []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        req = entry.get("request") or {}
+        if not isinstance(req, dict):
+            req = {}
+        resp = entry.get("response") or {}
+        if not isinstance(resp, dict):
+            resp = {}
         url = req.get("url", "")
         for cookie in req.get("cookies", []) or []:
             _add_har(out, cookie, url)
-        for cookie in entry.get("response", {}).get("cookies", []) or []:
+        for cookie in resp.get("cookies", []) or []:
             _add_har(out, cookie, url)
         for header in req.get("headers", []) or []:
+            if not isinstance(header, dict):
+                continue
             name = str(header.get("name", "")).lower()
             if name == "cookie":
                 for c in parse_cookie_text(str(header.get("value", ""))):
                     out[(c["name"], c["domain"], c["path"])] = c
-        for header in entry.get("response", {}).get("headers", []) or []:
+        for header in resp.get("headers", []) or []:
+            if not isinstance(header, dict):
+                continue
             if str(header.get("name", "")).lower() == "set-cookie":
                 for c in parse_cookie_text(str(header.get("value", ""))):
                     out[(c["name"], c["domain"], c["path"])] = c
@@ -48,6 +67,8 @@ def from_har_dict(data: dict) -> list[dict]:
 
 
 def _add_har(out: dict, cookie: dict, url: str) -> None:
+    if not isinstance(cookie, dict):
+        return
     name = str(cookie.get("name") or "").strip()
     if not name:
         return
