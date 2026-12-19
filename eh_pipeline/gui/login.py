@@ -5,9 +5,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
     QVBoxLayout,
 )
@@ -15,7 +15,47 @@ from PySide6.QtWidgets import (
 from ..cookie_import import (
     from_browser, from_ehentai_client, from_har, parse_cookie_text, summarize,
 )
-from ..http import AuthError, CaptchaError
+from ..http import CaptchaError
+from .workers import Worker
+
+
+def _async_call(parent, buttons, status, fn, on_ok) -> None:
+    """Run a blocking auth call off the GUI thread; re-enable buttons after."""
+    if not hasattr(parent, "_workers"):
+        parent._workers = set()
+    for b in buttons:
+        if b is not None:
+            b.setEnabled(False)
+    if status is not None:
+        status.setText("处理中…")
+    worker = Worker(fn)
+    parent._workers.add(worker)
+
+    def done(result):
+        parent._workers.discard(worker)
+        for b in buttons:
+            if b is not None:
+                b.setEnabled(True)
+        try:
+            on_ok(result)
+        except RuntimeError:
+            pass
+
+    def failed(msg):
+        parent._workers.discard(worker)
+        for b in buttons:
+            if b is not None:
+                b.setEnabled(True)
+        if status is not None:
+            status.setText("")
+        try:
+            QMessageBox.warning(parent, "失败", msg.splitlines()[0][:300])
+        except RuntimeError:
+            pass
+
+    worker.signals.done.connect(done)
+    worker.signals.error.connect(failed)
+    QThreadPool.globalInstance().start(worker)
 
 
 class CookieTextDialog(QDialog):
@@ -57,20 +97,20 @@ class CookieTextDialog(QDialog):
                 "没有识别出 Cookie。请粘贴 name=value、Cookie 头、JSON 或 cookies.txt。",
             )
             return
-        self.status.setText("识别到 " + summarize(cookies))
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            label = self.service.import_cookies(cookies)
-            self.account = label
-            QMessageBox.information(
-                self, "登录成功",
-                f"识别到 {len(cookies)} 条 Cookie，会话有效：{label}",
-            )
-            self.accept()
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "登录失败", str(exc))
-        finally:
-            QApplication.restoreOverrideCursor()
+        self.status.setText("识别到 " + summarize(cookies) + "，验证中…")
+        buttons = [self.findChild(QDialogButtonBox)]
+        _async_call(
+            self, buttons, self.status,
+            lambda: self.service.import_cookies(cookies),
+            lambda label: self._success(label, len(cookies)),
+        )
+
+    def _success(self, label: str, count: int) -> None:
+        self.account = label
+        QMessageBox.information(
+            self, "登录成功", f"识别到 {count} 条 Cookie，会话有效：{label}",
+        )
+        self.accept()
 
 
 class LoginDialog(QDialog):
@@ -128,6 +168,8 @@ class LoginDialog(QDialog):
         buttons.button(QDialogButtonBox.Close).setText("关闭")
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self._workers: set = set()
+        self._action_buttons = self.findChildren(QPushButton)
 
     def browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -137,30 +179,22 @@ class LoginDialog(QDialog):
         if path:
             self.cookie_path.setText(path)
 
-    def _busy(self) -> None:
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-
-    def _done(self) -> None:
-        QApplication.restoreOverrideCursor()
-
     def import_cookie(self) -> None:
         path = self.cookie_path.text().strip()
         if not path or not Path(path).exists():
             QMessageBox.warning(self, "Cookie", "文件不存在")
             return
-        self._busy()
-        try:
-            label = self.service.login_cookie(path)
-            self.account = label
-            self.status.setText(f"已登录：{label}")
-            QMessageBox.information(self, "登录成功", f"会话有效：{label}")
-            self.accept()
-        except (AuthError, CaptchaError) as exc:
-            QMessageBox.warning(self, "登录失败", str(exc))
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "登录失败", f"{type(exc).__name__}: {exc}")
-        finally:
-            self._done()
+        _async_call(
+            self, self._action_buttons, self.status,
+            lambda: self.service.login_cookie(path),
+            lambda label: self._login_ok(label),
+        )
+
+    def _login_ok(self, label: str) -> None:
+        self.account = label
+        self.status.setText(f"已登录：{label}")
+        QMessageBox.information(self, "登录成功", f"会话有效：{label}")
+        self.accept()
 
     def _import(self, cookies: list[dict], source: str) -> None:
         if not cookies:
@@ -170,17 +204,17 @@ class LoginDialog(QDialog):
                 "HAR 导出时请勾选“包含 Cookie/敏感数据”，或改用客户端/Cookie 文件。",
             )
             return
-        self._busy()
-        try:
-            label = self.service.import_cookies(cookies)
-            self.account = label
-            self.status.setText(f"已登录：{label}")
-            QMessageBox.information(self, "登录成功", f"已从 {source} 导入，会话有效：{label}")
-            self.accept()
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "登录失败", str(exc))
-        finally:
-            self._done()
+        _async_call(
+            self, self._action_buttons, self.status,
+            lambda: self.service.import_cookies(cookies),
+            lambda label: self._import_ok(label, source),
+        )
+
+    def _import_ok(self, label: str, source: str) -> None:
+        self.account = label
+        self.status.setText(f"已登录：{label}")
+        QMessageBox.information(self, "登录成功", f"已从 {source} 导入，会话有效：{label}")
+        self.accept()
 
     def import_client(self) -> None:
         env = os.environ.get("EHP_CLIENT_CONFIG", "").strip()
@@ -241,16 +275,14 @@ class LoginDialog(QDialog):
         if not user or not pwd:
             QMessageBox.warning(self, "登录", "请输入用户名和密码")
             return
-        self._busy()
-        try:
-            label = self.service.login_password(user, pwd)
-            self.account = label
-            self.status.setText(f"已登录：{label}")
-            QMessageBox.information(self, "登录成功", f"会话有效：{label}")
-            self.accept()
-        except CaptchaError:
-            QMessageBox.warning(self, "需要验证码", "请改用浏览器登录后导出 Cookie")
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(self, "登录失败", str(exc))
-        finally:
-            self._done()
+
+        def work():
+            try:
+                return self.service.login_password(user, pwd)
+            except CaptchaError:
+                raise RuntimeError("需要验证码：请改用浏览器登录后导出 Cookie")
+
+        _async_call(
+            self, self._action_buttons, self.status, work,
+            lambda label: self._login_ok(label),
+        )

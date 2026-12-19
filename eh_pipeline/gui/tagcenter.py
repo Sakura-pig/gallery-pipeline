@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from .rules import TagPicker
+from .ui_theme import vsep
 
 RAW = Qt.UserRole + 1
 SEP = "__threshold__"
@@ -137,23 +138,34 @@ class TagCenterDialog(QDialog):
         layout.addWidget(tip)
 
         top = QHBoxLayout()
+        top.setSpacing(6)
         add = QPushButton("添加标签")
+        add.setToolTip("从标签库选择并加入列表")
         add.clicked.connect(self.add)
         remove = QPushButton("删除选中")
+        remove.setToolTip("从列表移除选中标签")
         remove.clicked.connect(self.remove)
         up = QPushButton("上移")
+        up.setToolTip("提高显示排序")
         up.clicked.connect(lambda: self.move_selected(-1))
         down = QPushButton("下移")
+        down.setToolTip("降低显示排序")
         down.clicked.connect(lambda: self.move_selected(1))
         download = QPushButton("设为下载")
+        download.setToolTip("移到分隔线以上（下载标签）")
         download.clicked.connect(lambda: self.set_selected_side(True))
         nodownload = QPushButton("设为不下载")
+        nodownload.setToolTip("移到分隔线以下（不下载标签）")
         nodownload.clicked.connect(lambda: self.set_selected_side(False))
         color = QPushButton("设置颜色")
+        color.setToolTip("预设色或自定义 #RRGGBB")
         color.clicked.connect(self.set_selected_color)
-        for b in (add, remove, up, down, download, nodownload, color):
-            b.setMinimumHeight(28)
-            top.addWidget(b)
+        for b in (add, remove, None, up, down, None, download, nodownload, None, color):
+            if b is None:
+                top.addWidget(vsep())
+            else:
+                b.setMinimumHeight(28)
+                top.addWidget(b)
         top.addStretch(1)
         layout.addLayout(top)
 

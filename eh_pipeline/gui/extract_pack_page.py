@@ -215,6 +215,12 @@ class ExtractPackPage(QWidget):
         if not items:
             QMessageBox.information(self, "解压", "请先在左侧选择压缩包")
             return
+        if all_items and len(items) > 10:
+            if QMessageBox.question(
+                self, "解压全部",
+                f"将解压 {len(items)} 个压缩包到待处理目录，继续？",
+            ) != QMessageBox.StandardButton.Yes:
+                return
         dest_root = self.cfg.path("archive_processing.work_dir")
 
         def work():

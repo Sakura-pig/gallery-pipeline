@@ -9,11 +9,11 @@ from typing import Any, Callable
 from PySide6.QtCore import QDate, QThreadPool, QTimer, Qt
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDockWidget, QDoubleSpinBox,
-    QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
-    QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
-    QSpinBox, QStatusBar, QTabWidget, QTableWidget, QTableWidgetItem,
-    QToolButton, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
+    QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
+    QPushButton, QSpinBox, QStatusBar, QTabWidget, QTableWidget,
+    QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..config import Config
@@ -80,6 +80,53 @@ class TagCell(QWidget):
             )
             layout.addWidget(lab)
         layout.addStretch(1)
+
+
+class _PickGalleryDialog(QDialog):
+    """Pick a gallery from the current manual TODO list (no raw gid typing)."""
+
+    def __init__(self, parent, rows: list[dict], title: str, with_method: bool = False):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(560, 220 if with_method else 140)
+        self.gid = 0
+        self.method = "archiver"
+        self.range_spec = ""
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.combo = QComboBox()
+        for r in rows:
+            self.combo.addItem(f"{r['gid']}  {str(r.get('title') or '')[:60]}", int(r["gid"]))
+        form.addRow("选择画廊", self.combo)
+        if with_method:
+            self.method_combo = QComboBox()
+            self.method_combo.addItem("归档页（官方，手动 GP）", "archiver")
+            self.method_combo.addItem("gallery-dl 采集", "gp")
+            form.addRow("方式", self.method_combo)
+            self.range_edit = QLineEdit()
+            self.range_edit.setPlaceholderText("可空，例如 1-50")
+            self.range_edit.setEnabled(False)
+            self.method_combo.currentIndexChanged.connect(
+                lambda i: self.range_edit.setEnabled(self.method_combo.itemData(i) == "gp")
+            )
+            form.addRow("页范围", self.range_edit)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("确定")
+        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        buttons.accepted.connect(self._ok)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _ok(self) -> None:
+        if self.combo.count() == 0:
+            QMessageBox.information(self, "选择", "当前没有无种待办")
+            return
+        self.gid = int(self.combo.currentData())
+        if hasattr(self, "method_combo"):
+            self.method = self.method_combo.currentData()
+            self.range_spec = self.range_edit.text().strip()
+        self.accept()
 
 
 class MainWindow(QMainWindow):
@@ -675,32 +722,25 @@ class MainWindow(QMainWindow):
         webbrowser.open(self._url(gid))
 
     def on_nontorrent(self) -> None:
-        gid, ok = QInputDialog.getInt(self, "无种下载", "Gallery gid", 0, 1, 10**9)
-        if not ok or not gid:
+        rows = self.service.manual()
+        if not rows:
+            QMessageBox.information(self, "无种下载", "当前没有无种待办")
             return
-        method, ok = QInputDialog.getItem(
-            self, "无种下载", "方式",
-            ["归档页（官方，手动 GP）", "gallery-dl 采集"],
-            editable=False,
-        )
-        if not ok:
+        dlg = _PickGalleryDialog(self, rows, "无种下载", with_method=True)
+        if not dlg.exec():
             return
-        if method.startswith("归档页"):
+        gid = dlg.gid
+        if dlg.method == "archiver":
             try:
                 url = self.service.open_archiver(gid)
                 self.log(f"打开归档页: {url}")
             except Exception as exc:  # noqa: BLE001
                 QMessageBox.warning(self, "归档页", str(exc))
             return
-        range_spec, ok = QInputDialog.getText(
-            self, "gallery-dl", "页范围（可空，例如 1-50）"
-        )
-        if not ok:
-            return
         self.log(f"gallery-dl 开始: {gid}")
         self._run(
             self.service.download_no_torrent, gid,
-            range_spec.strip() or None,
+            dlg.range_spec or None,
             on_done=lambda r: self._nontorrent_done(gid, r),
         )
 
@@ -792,9 +832,14 @@ class MainWindow(QMainWindow):
         self.refresh_manual()
 
     def on_archiver_retry(self) -> None:
-        gid, ok = QInputDialog.getInt(self, "重试归档", "Gallery gid", 0, 1, 10**9)
-        if not ok or not gid:
+        rows = [dict(r) for r in self.service.db.list_galleries(limit=200)]
+        if not rows:
+            QMessageBox.information(self, "重试归档", "数据库中没有画廊记录")
             return
+        dlg = _PickGalleryDialog(self, rows, "重试归档")
+        if not dlg.exec():
+            return
+        gid = dlg.gid
         if QMessageBox.question(
             self, "确认重试归档",
             "将先取消当前已解锁的归档会话，再重新下载原始档案。\n"
@@ -841,6 +886,22 @@ class MainWindow(QMainWindow):
 def _setup_font(app: QApplication) -> None:
     # Let Qt resolve the system UI font; avoid hard-coded Windows font paths.
     app.setFont(QFont("Microsoft YaHei", 9))
+    _setup_translator(app)
+
+
+def _setup_translator(app: QApplication) -> None:
+    """Localize Qt standard buttons (OK/Cancel/Yes/No) to Chinese."""
+    import os
+
+    import PySide6
+    from PySide6.QtCore import QTranslator
+
+    path = os.path.join(
+        os.path.dirname(PySide6.__file__), "translations", "qtbase_zh_CN.qm"
+    )
+    translator = QTranslator(app)
+    if translator.load(path):
+        app.installTranslator(translator)
 
 
 def run(config_path: str | None = None) -> int:
