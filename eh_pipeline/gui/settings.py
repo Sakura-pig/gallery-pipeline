@@ -6,8 +6,9 @@ from pathlib import Path
 
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-    QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout,
+    QWidget,
 )
 
 from ..workspace import apply_to_config, migrate
@@ -37,9 +38,15 @@ class SettingsDialog(QDialog):
         tabs = QTabWidget()
         layout.addWidget(tabs, 1)
 
-        # ---- paths
-        paths = QWidget()
-        pf = QFormLayout(paths)
+        # ---- paths (grouped, scrollable)
+        paths_inner = QWidget()
+        pv = QVBoxLayout(paths_inner)
+        pv.setContentsMargins(8, 8, 8, 8)
+        pv.setSpacing(10)
+        self.path_edits: dict[str, QLineEdit] = {}
+
+        ws_group = QGroupBox("工作区（下载 / 待处理 / 归档 / 种子）")
+        ws_form = QFormLayout(ws_group)
         ws_row = QHBoxLayout()
         self.workspace_edit = QLineEdit(str(self.cfg.get("app.workspace_dir") or ""))
         self.workspace_edit.setPlaceholderText("例如 F:\\工作区（下载/待处理/归档/种子）")
@@ -48,10 +55,18 @@ class SettingsDialog(QDialog):
         ws_browse.clicked.connect(lambda: self._browse(self.workspace_edit, False))
         ws_row.addWidget(ws_browse)
         ws_migrate = QPushButton("迁移并保存")
+        ws_migrate.setToolTip("把旧工作区内容移动到新目录；同名文件跳过，不覆盖")
         ws_migrate.clicked.connect(self.on_migrate_workspace)
         ws_row.addWidget(ws_migrate)
-        pf.addRow("工作区", ws_row)
-        self.path_edits: dict[str, QLineEdit] = {}
+        ws_form.addRow("工作区", ws_row)
+        ws_hint = QLabel("设置工作区后，归档输入/待处理/归档输出/种子缓存会自动指向其子目录。")
+        ws_hint.setWordWrap(True)
+        ws_hint.setStyleSheet("color:#8a7b56;")
+        ws_form.addRow("", ws_hint)
+        pv.addWidget(ws_group)
+
+        data_group = QGroupBox("数据目录")
+        df = QFormLayout(data_group)
         for key, label in (
             ("app.data_dir", "数据目录"),
             ("app.work_dir", "工作目录"),
@@ -59,28 +74,55 @@ class SettingsDialog(QDialog):
             ("app.torrent_dir", "种子缓存目录"),
             ("download.torrent_save_dir", "一键存种子默认目录"),
             ("auth.cookie_file", "Cookie 文件"),
+        ):
+            self._path_row(df, key, label, key.endswith("_file"))
+        pv.addWidget(data_group)
+
+        archive_group = QGroupBox("归档流水线")
+        af = QFormLayout(archive_group)
+        for key, label in (
             ("archive_processing.input_dir", "归档下载输入目录"),
             ("archive_processing.work_dir", "待处理解压目录"),
             ("archive_processing.output_dir", "归档输出目录"),
             ("archive_processing.index_dir", "归档索引目录（可选）"),
         ):
-            self._path_row(pf, key, label, key.endswith("_file"))
+            self._path_row(af, key, label, False)
         self.archiver_max = QDoubleSpinBox()
         self.archiver_max.setRange(1, 10000)
         self.archiver_max.setDecimals(1)
         self.archiver_max.setValue(float(self.cfg.get("download.archiver_max_size_mb", 50)))
-        pf.addRow("Archiver 单包上限（MiB）", self.archiver_max)
+        self.archiver_max.setToolTip("批量归档时超过该大小的包会被跳过")
+        af.addRow("Archiver 单包上限（MiB）", self.archiver_max)
+        pv.addWidget(archive_group)
+
+        tool_group = QGroupBox("解压 / 采集工具")
+        tf2 = QFormLayout(tool_group)
         self.extractor = QComboBox()
         self.extractor.addItems(["auto", "builtin", "7z", "winrar", "bandizip"])
         self.extractor.setCurrentText(str(self.cfg.get("archive.extractor", "auto")))
-        pf.addRow("解压程序", self.extractor)
+        self.extractor.setToolTip("auto 优先外部程序；builtin 仅支持 ZIP/CBZ")
+        tf2.addRow("解压程序", self.extractor)
         for key, label in (
             ("archive.seven_zip", "7-Zip 路径"),
             ("archive.winrar", "WinRAR 路径"),
             ("archive.bandizip", "Bandizip 路径"),
         ):
-            self._path_row(pf, key, label, True)
-        tabs.addTab(paths, "路径")
+            self._path_row(tf2, key, label, True)
+        self.gallery_dl_edit = QLineEdit(str(self.cfg.get("download.gallery_dl") or ""))
+        self.gallery_dl_edit.setPlaceholderText("留空则使用 python -m gallery_dl")
+        gd_row = QHBoxLayout()
+        gd_row.addWidget(self.gallery_dl_edit, 1)
+        gd_browse = QPushButton("浏览")
+        gd_browse.clicked.connect(lambda: self._browse(self.gallery_dl_edit, True))
+        gd_row.addWidget(gd_browse)
+        tf2.addRow("gallery-dl 可执行文件", gd_row)
+        pv.addWidget(tool_group)
+        pv.addStretch(1)
+
+        paths_scroll = QScrollArea()
+        paths_scroll.setWidgetResizable(True)
+        paths_scroll.setWidget(paths_inner)
+        tabs.addTab(paths_scroll, "路径")
 
         # ---- network
         net = QWidget()
@@ -249,7 +291,7 @@ class SettingsDialog(QDialog):
         _set(raw, "download.qb.save_path", self.qb_save.text().strip())
         _set(raw, "download.qb.category", self.qb_cat.text().strip())
         _set(raw, "download.qb.max_active", self.qb_max.value())
-        _set(raw, "download.gallery_dl", self.cfg.get("download.gallery_dl", ""))
+        _set(raw, "download.gallery_dl", self.gallery_dl_edit.text().strip())
         _set(raw, "download.archiver_max_size_mb", self.archiver_max.value())
         _set(raw, "archive.extractor", self.extractor.currentText())
         _set(raw, "download.thunder.exe", self.thunder_exe.text().strip())

@@ -5,10 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThreadPool
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
-    QWidget,
+    QAbstractItemView, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from ..config import Config
@@ -18,10 +19,18 @@ from ..organizer.archive_pipeline import (
     pack_extracted, rename_approved, scan_archives,
 )
 from ..organizer.extract import SevenZip
+from .ui_theme import hint, page_banner, primary, vsep
 from .workers import Worker
 
 COLS = ["状态", "原文件名", "建议名", "最终名", "原因", "通过", "冲突"]
 STATUS_LABELS = {"AUTO": "自动", "REVIEW": "人工", "UNPARSED": "未解析", "EXTRACTED": "已解压", "PACKED": "已打包"}
+STATUS_COLORS = {
+    "AUTO": "#2e7d32",
+    "REVIEW": "#b26a00",
+    "UNPARSED": "#8a7b56",
+    "EXTRACTED": "#1565c0",
+    "PACKED": "#6a1b9a",
+}
 REASON_LABELS = {
     "no_circle_artist": "无社团/作者",
     "multiple_groups": "多社团/多组",
@@ -52,20 +61,37 @@ class ArchivePage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
+        layout.addWidget(page_banner(
+            "包名处理",
+            "流程：扫描压缩包 → 审核/修改最终名并勾选“通过” → 重命名 → 解压。"
+            "只有勾选“通过”的行会被处理；不会覆盖已有文件。",
+        ))
 
+        path_bar = QFrame()
+        path_bar.setObjectName("pathBar")
+        path_grid = QGridLayout(path_bar)
+        path_grid.setContentsMargins(10, 6, 10, 6)
+        path_grid.setHorizontalSpacing(16)
+        path_grid.setVerticalSpacing(2)
         self.input_label = QLabel()
         self.index_label = QLabel()
         self.output_label = QLabel()
         for label in (self.input_label, self.index_label, self.output_label):
             label.setStyleSheet("color:#6b5d3e;")
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            layout.addWidget(label)
+        path_grid.addWidget(self.input_label, 0, 0)
+        path_grid.addWidget(self.output_label, 0, 1)
+        path_grid.addWidget(self.index_label, 1, 0, 1, 2)
+        path_grid.setColumnStretch(0, 1)
+        path_grid.setColumnStretch(1, 1)
+        layout.addWidget(path_bar)
         self.refresh_paths()
 
         filter_row = QHBoxLayout()
         filter_row.addWidget(QLabel("筛选"))
         self.filter = QComboBox()
         self.filter.addItems(["全部", "AUTO", "REVIEW", "UNPARSED", "已通过"])
+        self.filter.setToolTip("按状态或“已通过”过滤表格")
         self.filter.currentTextChanged.connect(lambda _=None: self.fill_table())
         filter_row.addWidget(self.filter)
         self.search = QLineEdit()
@@ -76,37 +102,66 @@ class ArchivePage(QWidget):
         filter_row.addWidget(self.count_label)
         layout.addLayout(filter_row)
 
-        buttons = QHBoxLayout()
+        # Row 1: scan + review approval group.
+        review_row = QHBoxLayout()
+        review_row.setSpacing(6)
         self.scan_btn = QPushButton("扫描压缩包")
-        self.scan_btn.setStyleSheet("font-weight:bold;")
+        primary(self.scan_btn)
+        self.scan_btn.setToolTip("扫描输入目录中的压缩包并解析包名")
         self.scan_btn.clicked.connect(self.on_scan)
         self.approve_btn = QPushButton("通过选中")
+        self.approve_btn.setToolTip("勾选当前选中行")
         self.approve_btn.clicked.connect(lambda: self.set_selected(True))
         self.reject_btn = QPushButton("取消选中")
+        self.reject_btn.setToolTip("取消勾选当前选中行")
         self.reject_btn.clicked.connect(lambda: self.set_selected(False))
-        self.approve_all_btn = QPushButton("通过筛选")
+        self.approve_all_btn = QPushButton("全部通过")
+        self.approve_all_btn.setToolTip("勾选当前筛选出的所有行")
         self.approve_all_btn.clicked.connect(lambda: self.set_all(True))
-        self.reject_all_btn = QPushButton("清除筛选")
+        self.reject_all_btn = QPushButton("全部取消")
+        self.reject_all_btn.setToolTip("取消勾选当前筛选出的所有行")
         self.reject_all_btn.clicked.connect(lambda: self.set_all(False))
+        review_row.addWidget(self.scan_btn)
+        review_row.addWidget(vsep())
+        review_row.addWidget(self.approve_btn)
+        review_row.addWidget(self.reject_btn)
+        review_row.addWidget(vsep())
+        review_row.addWidget(self.approve_all_btn)
+        review_row.addWidget(self.reject_all_btn)
+        review_row.addStretch(1)
+        review_row.addWidget(hint("双击“最终名”可编辑；红字=冲突"))
+        layout.addLayout(review_row)
+
+        # Row 2: execution group, ordered by workflow.
+        exec_row = QHBoxLayout()
+        exec_row.setSpacing(6)
         self.preview_btn = QPushButton("预览重命名")
+        self.preview_btn.setToolTip("查看通过行的改名结果，不修改文件")
         self.preview_btn.clicked.connect(self.on_preview)
         self.rename_btn = QPushButton("重命名已通过")
-        self.rename_btn.setStyleSheet("font-weight:bold;")
+        primary(self.rename_btn)
+        self.rename_btn.setToolTip("重命名勾选“通过”的源压缩包，不覆盖已有文件")
         self.rename_btn.clicked.connect(self.on_rename)
         self.extract_btn = QPushButton("解压已通过")
+        self.extract_btn.setToolTip("把通过行解压到待处理目录（需要 7-Zip）")
         self.extract_btn.clicked.connect(self.on_extract)
         self.pack_btn = QPushButton("打包已通过")
-        self.pack_btn.setStyleSheet("font-weight:bold;")
+        primary(self.pack_btn)
+        self.pack_btn.setToolTip("把已解压并人工整理的目录打包到归档目录")
         self.pack_btn.clicked.connect(self.on_pack)
+        exec_row.addWidget(self.preview_btn)
+        exec_row.addWidget(vsep())
+        exec_row.addWidget(self.rename_btn)
+        exec_row.addWidget(self.extract_btn)
+        exec_row.addWidget(self.pack_btn)
+        exec_row.addStretch(1)
+        exec_row.addWidget(hint("顺序：重命名 → 解压 → 整理 → 打包"))
+        layout.addLayout(exec_row)
         self.action_buttons = [
             self.scan_btn, self.approve_btn, self.reject_btn,
             self.approve_all_btn, self.reject_all_btn,
             self.preview_btn, self.rename_btn, self.extract_btn, self.pack_btn,
         ]
-        for b in self.action_buttons:
-            buttons.addWidget(b)
-        buttons.addStretch(1)
-        layout.addLayout(buttons)
 
         self.table = QTableWidget(0, len(COLS))
         self.table.setHorizontalHeaderLabels(COLS)
@@ -116,6 +171,10 @@ class ArchivePage(QWidget):
             QAbstractItemView.EditTrigger.DoubleClicked
             | QAbstractItemView.EditTrigger.EditKeyPressed
         )
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         for c, width in enumerate((70, 330, 330, 330, 150, 55)):
             self.table.setColumnWidth(c, width)
@@ -222,6 +281,11 @@ class ArchivePage(QWidget):
             for c, value in enumerate(values):
                 item = QTableWidgetItem(str(value or ""))
                 item.setData(Qt.ItemDataRole.UserRole, row_i)
+                item.setToolTip(str(value or ""))
+                if c == 0:
+                    color = STATUS_COLORS.get(row.get("status", ""))
+                    if color:
+                        item.setForeground(QColor(color))
                 if c in (1, 2):
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self.table.setItem(table_i, c, item)

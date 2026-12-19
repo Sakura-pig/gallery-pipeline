@@ -9,8 +9,8 @@ from typing import Any, Callable
 from PySide6.QtCore import QDate, QThreadPool, QTimer, Qt
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
-    QApplication, QAbstractItemView, QComboBox, QDockWidget, QDoubleSpinBox,
-    QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+    QApplication, QComboBox, QDockWidget, QDoubleSpinBox,
+    QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel,
     QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QStatusBar, QTabWidget, QTableWidget, QTableWidgetItem,
     QToolButton, QVBoxLayout, QWidget,
@@ -24,6 +24,9 @@ from .login import LoginDialog
 from .service import Service
 from .settings import SettingsDialog
 from .tagcenter import TagCenterDialog
+from .ui_theme import (
+    APP_QSS, danger, data_table, page_banner, primary, toolbar_row, vsep,
+)
 from .widgets import GalleryList, ThumbCache
 from .workers import Worker
 
@@ -35,41 +38,30 @@ CATEGORY_BUTTONS = [
     ("杂项", "Misc", "#607d8b"),
 ]
 
-STYLE = """
-QMainWindow, QWidget { background:#f4f1e6; color:#222; font-size:12px; }
-QFrame#header { background:#e8e3d3; border-bottom:1px solid #c9c1a8; }
-QFrame#filterBar { background:#eee9da; border:1px solid #d6cfb8; }
-QFrame#galleryRow { background:#fffdf5; border-bottom:1px solid #d8d0b8; }
-QFrame#galleryCard { background:#fffdf5; border:1px solid #d8d0b8; }
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
-  background:#fffdf5; border:1px solid #c9c1a8; padding:4px;
+STYLE = APP_QSS
+
+# Workflow order shown on the tabs; tooltips explain each stage.
+TAB_STEPS = [
+    ("① 画廊", "搜索画廊、按标签/分类/时间过滤，收集种子或加入下载"),
+    ("② 下载", "qBittorrent 任务队列：同步进度、批量加入、挂起迅雷"),
+    ("③ 无种待办", "没有种子的画廊：打开归档页（GP）或 gallery-dl 采集"),
+    ("④ 包名处理", "扫描压缩包 → 人工审核包名 → 重命名/解压"),
+    ("⑤ 解压/打包", "下载目录解压到待处理；人工整理后打包到归档"),
+]
+
+JOB_STATE_COLORS = {
+    "COMPLETED": "#2e7d32",
+    "DOWNLOADING": "#1565c0",
+    "QUEUED": "#6b5d3e",
+    "PLANNED": "#6b5d3e",
+    "STALLED": "#b26a00",
+    "FAILED": "#a33a2a",
+    "DEAD": "#a33a2a",
 }
-QPushButton { background:#e8e3d3; border:1px solid #c9c1a8; padding:4px 10px; }
-QPushButton:hover { background:#ded7c4; }
-QPushButton:checked { border:2px solid #8a7b56; }
-QTabWidget::pane { border:1px solid #c9c1a8; background:#f4f1e6; }
-QTabBar::tab { background:#e8e3d3; padding:8px 20px; border:1px solid #d6cfb8; }
-QTabBar::tab:selected { background:#fffdf5; color:#3b5b8c; font-weight:bold; }
-QTableWidget { background:#fffdf5; alternate-background-color:#faf7ec;
-  gridline-color:#e0d8c2; selection-background-color:#dbe6f3;
-  selection-color:#222; }
-QHeaderView::section { background:#e8e3d3; padding:5px; border:0; }
-QPlainTextEdit { background:#fffdf5; color:#333; }
-QScrollArea { border:0; }
-"""
 
 
 def _table(headers: list[str]) -> QTableWidget:
-    t = QTableWidget(0, len(headers))
-    t.setHorizontalHeaderLabels(headers)
-    t.setSelectionBehavior(QAbstractItemView.SelectRows)
-    t.setSelectionMode(QAbstractItemView.SingleSelection)
-    t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-    t.setAlternatingRowColors(True)
-    t.verticalHeader().setVisible(False)
-    t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-    t.horizontalHeader().setStretchLastSection(True)
-    return t
+    return data_table(headers)
 
 
 class TagCell(QWidget):
@@ -114,19 +106,29 @@ class MainWindow(QMainWindow):
         self._build_downloads()
         self._build_manual()
         self.archive_page = ArchivePage(cfg, self)
-        self.tabs.addTab(self.archive_page, "包名处理")
+        self.tabs.addTab(self.archive_page, TAB_STEPS[3][0])
         self.extract_pack_page = ExtractPackPage(cfg, self)
-        self.tabs.addTab(self.extract_pack_page, "解压/打包")
+        self.tabs.addTab(self.extract_pack_page, TAB_STEPS[4][0])
+        for i, (_, tip) in enumerate(TAB_STEPS):
+            self.tabs.setTabToolTip(i, tip)
 
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
-        dock = QDockWidget("日志", self)
-        dock.setWidget(self.log_box)
-        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
-        self.addDockWidget(Qt.BottomDockWidgetArea, dock)
-        dock.setMinimumHeight(120)
+        self.log_dock = QDockWidget("运行日志", self)
+        self.log_dock.setWidget(self.log_box)
+        self.log_dock.setFeatures(
+            QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable
+        )
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.log_dock)
+        self.log_dock.setMinimumHeight(120)
+        # Hidden by default so the data area gets the space; header button toggles.
+        self.log_dock.hide()
+        self.log_btn.toggled.connect(self.log_dock.setVisible)
+        self.log_dock.visibilityChanged.connect(self.log_btn.setChecked)
 
         self.setStatusBar(QStatusBar())
+        self.status_counts = QLabel("")
+        self.statusBar().addPermanentWidget(self.status_counts)
         self.statusBar().showMessage("就绪")
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh_jobs)
@@ -142,7 +144,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(14, 8, 14, 8)
         title = QLabel("E-Hentai Pipeline")
         title.setStyleSheet("font-size:19px; font-weight:700; color:#5a4a2f;")
-        sub = QLabel("Gallery → Torrent → Library")
+        sub = QLabel("搜索 → 下载 → 无种待办 → 包名处理 → 解压/打包")
         sub.setStyleSheet("color:#8a7b56;")
         layout.addWidget(title)
         layout.addWidget(sub)
@@ -150,12 +152,20 @@ class MainWindow(QMainWindow):
         self.auth_label = QLabel(self.service.auth_hint())
         self.auth_label.setStyleSheet("color:#6b5d3e;")
         login = QPushButton("登录")
+        login.setToolTip("导入 Cookie / 登录账号")
         login.clicked.connect(self.on_login)
         settings = QPushButton("设置")
+        settings.setToolTip("路径、网络、下载后端等程序设置")
         settings.clicked.connect(self.on_settings)
+        self.log_btn = QToolButton()
+        self.log_btn.setText("日志")
+        self.log_btn.setCheckable(True)
+        self.log_btn.setToolTip("显示/隐藏底部运行日志")
         layout.addWidget(self.auth_label)
+        layout.addWidget(vsep())
         layout.addWidget(login)
         layout.addWidget(settings)
+        layout.addWidget(self.log_btn)
         return bar
 
     # ------------------------------------------------------------------ search
@@ -164,34 +174,54 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
+        layout.addWidget(page_banner(
+            "画廊搜索",
+            "输入关键词扫描 → 用分类/页数/评分/时间过滤 → 对结果收集种子或加入下载。"
+            "标签下载规则在“标签中心”维护。",
+        ))
 
         bar = QFrame()
         bar.setObjectName("filterBar")
         bar_layout = QVBoxLayout(bar)
+        bar_layout.setContentsMargins(8, 6, 8, 6)
+        bar_layout.setSpacing(6)
+
+        # Row 1: query + pages + scan + tag center.
         row1 = QHBoxLayout()
         self.query = QLineEdit(str(self.cfg.get("search.default_query", "language:chinese")))
         self.query.setMinimumWidth(360)
+        self.query.setPlaceholderText("搜索词，例如 language:chinese")
+        self.query.returnPressed.connect(self.on_scan)
         self.pages = QSpinBox()
         self.pages.setRange(1, 50)
         self.pages.setValue(1)
         self.pages.setToolTip("24h/7d/自定义会按时间边界自动翻页，最多到这里")
         scan = QPushButton("扫描")
-        scan.setStyleSheet("font-weight:bold;")
+        primary(scan)
+        scan.setToolTip("按当前条件扫描画廊（回车同效）")
         scan.clicked.connect(self.on_scan)
+        tags = QPushButton("标签中心")
+        tags.setToolTip("标签排序、下载分隔线、排除上传者")
+        tags.clicked.connect(self.on_tag_center)
         row1.addWidget(QLabel("搜索"))
         row1.addWidget(self.query, 1)
         row1.addWidget(QLabel("最多页"))
         row1.addWidget(self.pages)
         row1.addWidget(scan)
+        row1.addWidget(vsep())
+        row1.addWidget(tags)
         bar_layout.addLayout(row1)
 
+        # Row 2: categories + numeric filters.
         row2 = QHBoxLayout()
+        row2.addWidget(QLabel("分类"))
         self.cat_buttons: dict[str, QPushButton] = {}
         default_cats = set(self.cfg.get("search.categories") or [])
         for label, value, color in CATEGORY_BUTTONS:
             b = QPushButton(label)
             b.setCheckable(True)
             b.setChecked(value in default_cats)
+            b.setToolTip(f"{value}：点击切换是否参与扫描")
             b.setStyleSheet(
                 f"QPushButton {{ background:{color}; color:#111; border:1px solid #b9ad8d; }}"
                 f"QPushButton:checked {{ border:2px solid #5a4a2f; font-weight:bold; }}"
@@ -199,34 +229,43 @@ class MainWindow(QMainWindow):
             b.setFixedHeight(26)
             self.cat_buttons[value] = b
             row2.addWidget(b)
+        row2.addWidget(vsep())
         self.min_pages = QSpinBox()
         self.min_pages.setRange(0, 10000)
         self.min_pages.setValue(int(self.cfg.get("search.min_pages", 1)))
+        self.min_pages.setToolTip("页数少于该值的画廊会被过滤")
         self.min_rating = QDoubleSpinBox()
         self.min_rating.setRange(0, 5)
         self.min_rating.setDecimals(2)
-        self.time_mode = QComboBox()
-        self.time_mode.addItems(["自上次扫描", "最近 24h", "最近 7d", "自定义"])
-        self.after = DatePicker("after")
-        self.before = DatePicker("before")
-        tags = QPushButton("标签中心")
-        tags.clicked.connect(self.on_tag_center)
-        self.display_mode = QComboBox()
-        self.display_mode.addItems(list(GalleryList.MODES))
-        self.display_mode.setCurrentText("紧凑 + 标签")
-        row2.addWidget(QLabel("显示"))
-        row2.addWidget(self.display_mode)
+        self.min_rating.setToolTip("评分低于该值的画廊会被过滤")
         row2.addWidget(QLabel("最少页"))
         row2.addWidget(self.min_pages)
         row2.addWidget(QLabel("评分≥"))
         row2.addWidget(self.min_rating)
-        row2.addWidget(QLabel("时间"))
-        row2.addWidget(self.time_mode)
-        row2.addWidget(self.after)
-        row2.addWidget(self.before)
-        row2.addWidget(tags)
         row2.addStretch(1)
         bar_layout.addLayout(row2)
+
+        # Row 3: time window + display mode.
+        row3 = QHBoxLayout()
+        self.time_mode = QComboBox()
+        self.time_mode.addItems(["自上次扫描", "最近 24h", "最近 7d", "自定义"])
+        self.time_mode.setToolTip("按发布时间过滤；自定义需填写起止日期")
+        self.after = DatePicker("YYYY-MM-DD")
+        self.before = DatePicker("YYYY-MM-DD")
+        self.display_mode = QComboBox()
+        self.display_mode.addItems(list(GalleryList.MODES))
+        self.display_mode.setCurrentText("紧凑 + 标签")
+        self.display_mode.setToolTip("结果列表的显示密度")
+        row3.addWidget(QLabel("时间"))
+        row3.addWidget(self.time_mode)
+        row3.addWidget(QLabel("起"))
+        row3.addWidget(self.after)
+        row3.addWidget(QLabel("止"))
+        row3.addWidget(self.before)
+        row3.addStretch(1)
+        row3.addWidget(QLabel("显示"))
+        row3.addWidget(self.display_mode)
+        bar_layout.addLayout(row3)
         layout.addWidget(bar)
 
         self.gallery_list = GalleryList(
@@ -247,80 +286,106 @@ class MainWindow(QMainWindow):
         save_as = QPushButton("存到…")
         save_as.setToolTip("选择目标文件夹后保存所有 .torrent")
         save_as.clicked.connect(lambda: self.on_save_torrents(True))
+        clear = QPushButton("清空结果")
+        danger(clear)
+        clear.setToolTip("只清空当前列表显示，不删除数据库记录")
+        clear.clicked.connect(lambda: self.gallery_list.set_rows([]))
         bottom.addWidget(save_torrents)
         bottom.addWidget(save_as)
-        clear = QPushButton("清空")
-        clear.clicked.connect(lambda: self.gallery_list.set_rows([]))
+        bottom.addWidget(vsep())
         bottom.addWidget(clear)
         layout.addLayout(bottom)
-        self.tabs.addTab(page, "画廊")
+        self.tabs.addTab(page, TAB_STEPS[0][0])
 
     # --------------------------------------------------------------- downloads
     def _build_downloads(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
-        bar = QHBoxLayout()
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+        layout.addWidget(page_banner(
+            "下载队列",
+            "管理 qBittorrent 任务：同步进度、把 READY 画廊批量加入下载，"
+            "或将扫描结果批量送入迅雷任务组。清空列表不会删除 qB 任务或文件。",
+        ))
         sync = QPushButton("同步 qB")
+        sync.setToolTip("从 qBittorrent 拉取最新进度/状态")
         sync.clicked.connect(self.on_sync)
-        all_btn = QPushButton("全部加入下载")
-        all_btn.clicked.connect(self.on_enqueue_all)
         refresh = QPushButton("刷新")
+        refresh.setToolTip("重新读取本地任务记录")
         refresh.clicked.connect(self.refresh_jobs)
+        all_btn = QPushButton("全部加入下载")
+        primary(all_btn)
+        all_btn.setToolTip("把所有 READY 状态的画廊加入 qB 下载队列")
+        all_btn.clicked.connect(self.on_enqueue_all)
         batch_thunder = QPushButton("批量挂起迅雷")
         batch_thunder.setToolTip("把当前扫描结果中所有有种子的画廊批量送入迅雷任务组")
         batch_thunder.clicked.connect(self.on_batch_thunder)
         clear = QToolButton()
         clear.setText("清空列表")
-        clear.setPopupMode(QToolButton.MenuButtonPopup)
+        clear.setToolTip("只清空界面/数据库记录，不删除 qB 任务或文件")
+        clear.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(clear)
         menu.addAction("清空已完成/失败", lambda: self.on_clear_jobs(False))
         menu.addAction("清空全部（不删 qB 任务）", lambda: self.on_clear_jobs(True))
         clear.setMenu(menu)
-        bar.addWidget(sync)
-        bar.addWidget(all_btn)
-        bar.addWidget(refresh)
-        bar.addWidget(batch_thunder)
-        bar.addWidget(clear)
+        self.job_count_label = QLabel("")
+        self.job_count_label.setObjectName("hint")
+        bar = toolbar_row(sync, refresh, None, all_btn, batch_thunder, None, clear)
         bar.addStretch(1)
+        bar.addWidget(self.job_count_label)
         layout.addLayout(bar)
         self.job_table = _table(["ID", "GID", "标题", "状态", "进度", "速度", "错误"])
+        self.job_table.setColumnWidth(0, 44)
+        self.job_table.setColumnWidth(1, 70)
+        self.job_table.setColumnWidth(2, 480)
+        self.job_table.setColumnWidth(3, 110)
+        self.job_table.setColumnWidth(4, 70)
+        self.job_table.setColumnWidth(5, 90)
         layout.addWidget(self.job_table, 1)
-        self.tabs.addTab(page, "下载")
+        self.tabs.addTab(page, TAB_STEPS[1][0])
 
     # ------------------------------------------------------------------ manual
     def _build_manual(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+        layout.addWidget(page_banner(
+            "无种待办",
+            "没有可用种子的画廊在这里处理：打开官方归档页（消耗 GP）或 gallery-dl 采集。"
+            "下载成功后自动移出待办；“批量归档”会先预览大小和 GP 再确认。",
+        ))
         bar = QHBoxLayout()
-        bar.addWidget(QLabel("无种/死种待办"))
+        bar.addWidget(QLabel("显示"))
         self.manual_mode = QComboBox()
         self.manual_mode.addItems(list(GalleryList.MODES))
         self.manual_mode.setCurrentText("紧凑 + 标签")
-        bar.addWidget(QLabel("显示"))
+        self.manual_mode.setToolTip("待办列表的显示密度")
         bar.addWidget(self.manual_mode)
         bar.addStretch(1)
-        export = QPushButton("导出 CSV")
-        export.clicked.connect(self.on_export_manual)
-        nontorrent = QPushButton("无种下载")
-        nontorrent.setToolTip("归档页或 gallery-dl 单本采集")
+        nontorrent = QPushButton("无种下载…")
+        nontorrent.setToolTip("按 gid 手动选择：归档页或 gallery-dl 单本采集")
         nontorrent.clicked.connect(self.on_nontorrent)
         batch_archiver = QPushButton("批量归档")
-        batch_archiver.setToolTip("批量检查官方 Archiver 大小/GP 后下载")
+        primary(batch_archiver)
+        batch_archiver.setToolTip("批量检查官方 Archiver 大小/GP，确认后下载")
         batch_archiver.clicked.connect(self.on_archiver_batch)
         retry_archiver = QPushButton("重试归档")
         retry_archiver.setToolTip("重置已解锁会话后重试，可能再次消耗 GP")
         retry_archiver.clicked.connect(self.on_archiver_retry)
-        clear = QPushButton("清空待办")
-        clear.setToolTip("只清空当前 TODO 待办，不删除已下载/已跳过的历史")
-        clear.clicked.connect(self.on_clear_manual)
+        export = QPushButton("导出 CSV")
+        export.setToolTip("导出当前待办到 data/exports/manual.csv")
+        export.clicked.connect(self.on_export_manual)
         refresh = QPushButton("刷新")
         refresh.clicked.connect(self.refresh_manual)
-        bar.addWidget(export)
-        bar.addWidget(nontorrent)
-        bar.addWidget(batch_archiver)
-        bar.addWidget(retry_archiver)
-        bar.addWidget(clear)
-        bar.addWidget(refresh)
+        clear = QPushButton("清空待办")
+        danger(clear)
+        clear.setToolTip("只清空当前 TODO 待办，不删除已下载/已跳过的历史")
+        clear.clicked.connect(self.on_clear_manual)
+        for w in (nontorrent, batch_archiver, retry_archiver, None,
+                  export, refresh, None, clear):
+            bar.addWidget(vsep() if w is None else w)
         layout.addLayout(bar)
         self.manual_list = GalleryList(
             self.service, self.thumbs,
@@ -334,8 +399,9 @@ class MainWindow(QMainWindow):
         self.manual_mode.currentTextChanged.connect(self.manual_list.set_mode)
         layout.addWidget(self.manual_list, 1)
         self.manual_label = QLabel("")
+        self.manual_label.setObjectName("hint")
         layout.addWidget(self.manual_label)
-        self.tabs.addTab(page, "无种待办")
+        self.tabs.addTab(page, TAB_STEPS[2][0])
 
     # ------------------------------------------------------------- utilities
     def log(self, message: str) -> None:
@@ -528,15 +594,40 @@ class MainWindow(QMainWindow):
         rows = self.service.jobs()
         t = self.job_table
         t.setRowCount(0)
+        active = 0
         for r in rows:
             i = t.rowCount()
             t.insertRow(i)
+            state = str(r["state"])
+            if state in {"QUEUED", "DOWNLOADING", "STALLED", "PLANNED"}:
+                active += 1
             vals = [
-                r["id"], r["gid"], r["title"], r["state"],
+                r["id"], r["gid"], r["title"], state,
                 f"{r['progress'] * 100:.1f}%", f"{r['speed'] / 1024:.0f} KB/s", r["error"],
             ]
             for j, v in enumerate(vals):
-                t.setItem(i, j, QTableWidgetItem(str(v)))
+                item = QTableWidgetItem(str(v))
+                item.setToolTip(str(v))
+                if j == 3:
+                    color = JOB_STATE_COLORS.get(state)
+                    if color:
+                        item.setForeground(QColor(color))
+                if j in (4, 5):
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                t.setItem(i, j, item)
+        self.job_count_label.setText(f"共 {len(rows)} 条 · 进行中 {active}")
+        self._update_status_counts()
+
+    def _update_status_counts(self) -> None:
+        try:
+            jobs = self.service.jobs()
+            active = sum(
+                1 for j in jobs if j["state"] in {"QUEUED", "DOWNLOADING", "STALLED"}
+            )
+            todo = len(self.service.db.list_manual("TODO"))
+            self.status_counts.setText(f"下载中 {active} · 无种待办 {todo}")
+        except Exception:  # noqa: BLE001
+            pass
 
     def on_sync(self) -> None:
         self.log("同步 qB...")
@@ -577,7 +668,8 @@ class MainWindow(QMainWindow):
     def refresh_manual(self) -> None:
         rows = self.service.manual()
         self.manual_list.set_rows(rows)
-        self.manual_label.setText(f"待办 {len(rows)} 条")
+        self.manual_label.setText(f"待办 {len(rows)} 条 · 下载成功或标记已下载后自动移出")
+        self._update_status_counts()
 
     def on_open_manual(self, gid: int) -> None:
         webbrowser.open(self._url(gid))

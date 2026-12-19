@@ -287,25 +287,35 @@ def _actions(data, on_collect, on_download, on_open, compact=False,
     box.setSpacing(4)
     if action_mode == "manual":
         items = [
-            ("EH" if compact else "打开 EH", lambda: on_open(gid)),
+            ("EH" if compact else "打开 EH", lambda: on_open(gid),
+             "在浏览器中打开画廊页"),
             ("归档" if compact else "打开归档页",
-             lambda: on_nontorrent(gid, "archiver") if on_nontorrent else None),
+             lambda: on_nontorrent(gid, "archiver") if on_nontorrent else None,
+             "打开官方归档页，手动确认 GP 下载"),
             ("GP" if compact else "GP 采集",
-             lambda: on_nontorrent(gid, "gp") if on_nontorrent else None),
+             lambda: on_nontorrent(gid, "gp") if on_nontorrent else None,
+             "用 gallery-dl 采集图片并打包，成功后自动移出待办"),
             ("已下载" if compact else "标记已下载",
-             lambda: on_secondary(gid, "downloaded") if on_secondary else None),
-            ("跳过", lambda: on_secondary(gid, "skip") if on_secondary else None),
+             lambda: on_secondary(gid, "downloaded") if on_secondary else None,
+             "人工确认已下载，移出待办"),
+            ("跳过", lambda: on_secondary(gid, "skip") if on_secondary else None,
+             "跳过该画廊，保留历史记录"),
         ]
     else:
         items = [
-            ("种子" if compact else "收集种子", lambda: on_collect(gid)),
-            ("下载" if compact else "加入下载", lambda: on_download(gid)),
-            ("EH" if compact else "打开 EH", lambda: on_open(gid)),
+            ("种子" if compact else "收集种子", lambda: on_collect(gid),
+             "下载并保存该画廊的 .torrent"),
+            ("下载" if compact else "加入下载", lambda: on_download(gid),
+             "加入 qBittorrent 下载队列"),
+            ("EH" if compact else "打开 EH", lambda: on_open(gid),
+             "在浏览器中打开画廊页"),
         ]
         if on_thunder is not None:
-            items.append(("迅雷", lambda: on_thunder(gid)))
-    for text, fn in items:
+            items.append(("迅雷", lambda: on_thunder(gid),
+                          "发送到迅雷“新建任务”窗口"))
+    for text, fn, tip in items:
         b = QPushButton(text)
+        b.setToolTip(tip)
         b.setFixedHeight(22 if compact else 24)
         b.clicked.connect(fn)
         box.addWidget(b)
