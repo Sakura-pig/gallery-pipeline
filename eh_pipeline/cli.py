@@ -577,6 +577,19 @@ def cmd_filter(ctx: Context, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sites(ctx: Context, args: argparse.Namespace) -> int:
+    from .sites import load_sites
+
+    specs = load_sites(ctx.cfg)
+    print(f"{'key':<10} {'enabled':<8} {'backend':<12} {'auth':<8} {'rps':<5} name")
+    for s in specs.values():
+        print(
+            f"{s.key:<10} {str(s.enabled):<8} {s.backend:<12} {s.auth:<8} "
+            f"{s.rate_limit_rps:<5} {s.name}"
+        )
+    return 0
+
+
 def cmd_tags(ctx: Context, args: argparse.Namespace) -> int:
     from .tags import TagDatabase, update_from_github
 
@@ -698,6 +711,8 @@ def build_parser() -> argparse.ArgumentParser:
     flt.add_argument("--gid", type=int, default=None)
     flt.add_argument("--tags", default="", help="comma separated, e.g. language:chinese,f:furry")
 
+    sub.add_parser("sites", help="list multi-site intake adapters and enabled state")
+
     archive = sub.add_parser("archive", help="scan/rename/extract archive package names")
     asub = archive.add_subparsers(dest="archive_action", required=True)
     ascan = asub.add_parser("scan", help="scan .zip/.7z names")
@@ -766,6 +781,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_tags(ctx, args)
         if args.command == "filter":
             return cmd_filter(ctx, args)
+        if args.command == "sites":
+            return cmd_sites(ctx, args)
         if args.command == "archive":
             return cmd_archive(ctx, args)
         return 2

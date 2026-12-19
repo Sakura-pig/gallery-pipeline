@@ -105,7 +105,7 @@ class Config:
             self.raw = d
         for key in ("app", "network", "auth", "search", "download",
                     "naming", "pack", "tags", "mytags", "logging",
-                    "archive_processing", "archive"):
+                    "archive_processing", "archive", "sites"):
             if not isinstance(d.get(key), dict):
                 d[key] = {}
         for key in ("qb", "thunder"):

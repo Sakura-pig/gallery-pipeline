@@ -106,16 +106,13 @@ archive:
   seven_zip: ""
   winrar: ""
   bandizip: ""
-  unar: ""
 tags:
   db_file: data/tags/db.text.json.gz
-  show_original: true
 mytags:
   threshold: 0
   threshold_index: -1    # -1 = infer from positive weights; saved automatically
 pack:
   zip_compression: deflate
-  write_comicinfo: false
 
 logging:
   level: INFO
@@ -127,4 +124,36 @@ archive_processing:
   output_dir: output
   other_dir: other
   index_dir: ""               # optional Everything .efu directory
+
+# Multi-site intake adapters. All disabled by default; opt in per site.
+# See docs/site-adapters.md for research, backends and risks.
+sites:
+  nhentai:
+    enabled: false
+    rate_limit_rps: 2.0
+    options:
+      api_key: "${EH_NHENTAI_API_KEY:-}"   # optional API v2 key
+      cf_clearance: ""                     # browser cookie for HTML access
+  18comic:
+    enabled: false
+    rate_limit_rps: 1.0
+    options:
+      client_impl: api                     # api (APP) | html
+      domain: ""                           # override rotating API domain
+  chaika:
+    enabled: false
+    rate_limit_rps: 1.0
+    options:
+      type: archive                        # archive | gallery
+  hitomi:
+    enabled: false
+    rate_limit_rps: 1.0
+    options:
+      format: webp                         # webp | avif
+      language: chinese
+  wnacg:
+    enabled: false
+    rate_limit_rps: 1.0
+    options:
+      category: "0"
 
