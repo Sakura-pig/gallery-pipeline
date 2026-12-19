@@ -14,11 +14,65 @@ class PackError(RuntimeError):
     pass
 
 
+# Compression levels mirror the familiar 7-Zip 0-9 scale; zlib max is 9.
+ZIP_LEVEL_LABELS: list[tuple[int, str]] = [
+    (0, "Level 0 · 仅存储（最快，推荐）"),
+    (1, "Level 1 · 极速压缩"),
+    (2, "Level 2 · 轻压缩"),
+    (3, "Level 3 · 快速压缩"),
+    (4, "Level 4 · 较快压缩"),
+    (5, "Level 5 · 标准压缩"),
+    (6, "Level 6 · 标准增强"),
+    (7, "Level 7 · 最大压缩"),
+    (8, "Level 8 · 更强压缩"),
+    (9, "Level 9 · 极限压缩"),
+]
+DEFAULT_ZIP_LEVEL = 0
+
+
+def resolve_zip_method(compression: str = "deflate", level: int | None = None) -> tuple[int, int | None]:
+    """Map (legacy compression, level) to (zipfile method, compresslevel).
+
+    Level 0 means ZIP_STORED (no CPU spent compressing); 1-9 use deflate.
+    Legacy ``compression="stored"`` still forces store-only.
+    """
+    if str(compression or "").lower() == "stored":
+        return zipfile.ZIP_STORED, None
+    lv = DEFAULT_ZIP_LEVEL if level is None else int(level)
+    lv = max(0, min(9, lv))
+    if lv == 0:
+        return zipfile.ZIP_STORED, None
+    return zipfile.ZIP_DEFLATED, lv
+
+
+def configured_zip_level(cfg) -> int:
+    try:
+        return max(0, min(9, int(cfg.get("pack.zip_level", DEFAULT_ZIP_LEVEL))))
+    except (TypeError, ValueError):
+        return DEFAULT_ZIP_LEVEL
+
+
+def zip_level_label(level: int) -> str:
+    for lv, text in ZIP_LEVEL_LABELS:
+        if lv == int(level):
+            return text
+    return f"Level {level}"
+
+
+def _zip_kwargs(compression: str, level: int | None) -> dict:
+    method, clevel = resolve_zip_method(compression, level)
+    kwargs: dict = {"compression": method}
+    if method == zipfile.ZIP_DEFLATED:
+        kwargs["compresslevel"] = clevel
+    return kwargs
+
+
 def pack_images(
     src: str | Path,
     out_zip: str | Path,
     width: int = 5,
     compression: str = "deflate",
+    level: int | None = None,
 ) -> dict:
     src = Path(src)
     out_zip = Path(out_zip)
@@ -32,10 +86,7 @@ def pack_images(
 
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_zip.with_name(out_zip.name + ".tmp")
-    method = zipfile.ZIP_DEFLATED if compression == "deflate" else zipfile.ZIP_STORED
-    kwargs = {"compression": method}
-    if method == zipfile.ZIP_DEFLATED:
-        kwargs["compresslevel"] = 6
+    kwargs = _zip_kwargs(compression, level)
     try:
         with zipfile.ZipFile(tmp, "w", **kwargs) as z:
             for path, target in zip(images, targets):
@@ -60,6 +111,7 @@ def pack_directory(
     src: str | Path,
     out_zip: str | Path,
     compression: str = "deflate",
+    level: int | None = None,
 ) -> dict:
     """Compress a manually reviewed directory's contents as-is.
 
@@ -79,10 +131,7 @@ def pack_directory(
         raise PackError(f"no files under {src}")
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_zip.with_name(out_zip.name + ".tmp")
-    method = zipfile.ZIP_DEFLATED if compression == "deflate" else zipfile.ZIP_STORED
-    kwargs = {"compression": method}
-    if method == zipfile.ZIP_DEFLATED:
-        kwargs["compresslevel"] = 6
+    kwargs = _zip_kwargs(compression, level)
     try:
         with zipfile.ZipFile(tmp, "w", **kwargs) as z:
             for path in files:

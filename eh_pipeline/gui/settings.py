@@ -329,11 +329,15 @@ class SettingsDialog(QDialog):
         v.addWidget(n)
 
         p, pf = _group("打包")
-        self.zip_compression = QComboBox()
-        self.zip_compression.addItems(["deflate", "stored"])
-        self.zip_compression.setCurrentText(str(self.cfg.get("pack.zip_compression", "deflate")))
-        self.zip_compression.setToolTip("deflate 压缩；stored 仅存储不压缩")
-        pf.addRow("ZIP 压缩方式", self.zip_compression)
+        from ..organizer.pack import ZIP_LEVEL_LABELS, configured_zip_level
+        self.zip_level = QComboBox()
+        for lv, text in ZIP_LEVEL_LABELS:
+            self.zip_level.addItem(text, lv)
+        idx = self.zip_level.findData(configured_zip_level(self.cfg))
+        self.zip_level.setCurrentIndex(idx if idx >= 0 else 0)
+        self.zip_level.setToolTip("默认 Level 0 仅存储最快；Level 1-9 为 deflate，数值越大越慢、体积越小")
+        pf.addRow("ZIP 压缩程度", self.zip_level)
+        pf.addRow("", _hint("默认仅打包（Level 0）节省时间；需要更小体积时再选 1-9。"))
         v.addWidget(p)
         v.addStretch(1)
         return page
@@ -477,7 +481,9 @@ class SettingsDialog(QDialog):
         _set(raw, "naming.title_prefer", self.title_prefer.currentText())
         _set(raw, "naming.image_number_width", self.img_width.value())
         _set(raw, "naming.keep_uncensored", self.keep_uncensored.isChecked())
-        _set(raw, "pack.zip_compression", self.zip_compression.currentText())
+        lv = int(self.zip_level.currentData())
+        _set(raw, "pack.zip_level", lv)
+        _set(raw, "pack.zip_compression", "stored" if lv == 0 else "deflate")
         _set(raw, "search.default_query", self.default_query.text().strip())
         categories = [c.strip() for c in self.categories.text().split(",") if c.strip()]
         if not categories:

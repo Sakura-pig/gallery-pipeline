@@ -140,6 +140,7 @@ class Config:
         d["archive"].setdefault("winrar", "")
         d["archive"].setdefault("bandizip", "")
         d["pack"].setdefault("zip_compression", "deflate")
+        d["pack"].setdefault("zip_level", 0)
         d["tags"].setdefault("db_file", "data/tags/db.text.json.gz")
         d["archive_processing"].setdefault("input_dir", "inbox/archives")
         d["archive_processing"].setdefault("work_dir", "work/archives")

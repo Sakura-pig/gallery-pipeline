@@ -26,6 +26,7 @@ from ..http import HttpClient
 from ..models import GalleryMeta
 from ..mytags import MyTags
 from ..organizer.naming import safe_name
+from ..organizer.pack import configured_zip_level
 from ..tags import TagDatabase
 
 
@@ -610,6 +611,7 @@ class Service:
                 cookies_file=cookie_file,
                 proxy=self.cfg.get("network.proxy") or None,
                 range_spec=range_spec,
+                level=configured_zip_level(self.cfg),
             )
         if result.status != "PACKED":
             raise RuntimeError(result.error or result.status)

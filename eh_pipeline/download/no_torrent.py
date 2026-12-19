@@ -129,6 +129,7 @@ class GalleryDL:
         cookies_file: str | Path | None = None,
         proxy: str | None = None,
         range_spec: str | None = None,
+        level: int | None = None,
     ) -> GalleryDLResult:
         out_zip = Path(out_zip)
         with tempfile.TemporaryDirectory(prefix="ehp-gdl-") as tmp:
@@ -140,7 +141,7 @@ class GalleryDL:
             if not files:
                 return GalleryDLResult("ERROR", error="gallery-dl downloaded no files")
             try:
-                info = pack_directory(work, out_zip)
+                info = pack_directory(work, out_zip, level=level)
             except Exception as exc:  # noqa: BLE001
                 return GalleryDLResult("ERROR", error=str(exc))
         return GalleryDLResult("PACKED", output=out_zip, files=int(info["files"]))

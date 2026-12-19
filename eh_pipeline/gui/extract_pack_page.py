@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtWidgets import (
-    QAbstractItemView, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
+    QAbstractItemView, QComboBox, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
     QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
@@ -21,6 +21,7 @@ from ..config import Config
 from ..organizer.archive_ops import (
     list_folders, list_packages, extract_archive, pack_folder,
 )
+from ..organizer.pack import ZIP_LEVEL_LABELS, configured_zip_level, zip_level_label
 from .ui_theme import page_banner, primary
 from .workers import Worker
 
@@ -120,13 +121,23 @@ class ExtractPackPage(QWidget):
         self.pack_all_btn = QPushButton("打包全部")
         self.pack_all_btn.setToolTip("打包列表中的全部文件夹")
         self.pack_all_btn.clicked.connect(lambda: self.on_pack(True))
+        self.zip_level_combo = QComboBox()
+        for lv, text in ZIP_LEVEL_LABELS:
+            self.zip_level_combo.addItem(text, lv)
+        idx = self.zip_level_combo.findData(configured_zip_level(self.cfg))
+        self.zip_level_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.zip_level_combo.setToolTip("ZIP 压缩程度：Level 0 仅存储最快；1-9 deflate 递增")
+        self.zip_level_combo.currentIndexChanged.connect(self._on_zip_level_changed)
         open_work = QPushButton("打开目录")
         open_work.setToolTip("在资源管理器中打开待处理目录")
         open_work.clicked.connect(
             lambda: self._open_dir(self.cfg.path("archive_processing.work_dir"))
         )
-        for b in (self.pack_sel_btn, self.pack_all_btn, open_work):
+        for b in (self.pack_sel_btn, self.pack_all_btn):
             bar2.addWidget(b)
+        bar2.addWidget(QLabel("压缩"))
+        bar2.addWidget(self.zip_level_combo)
+        bar2.addWidget(open_work)
         bar2.addStretch(1)
         right_layout.addLayout(bar2)
         self.folder_table = QTableWidget(0, 2)
@@ -240,20 +251,32 @@ class ExtractPackPage(QWidget):
                 "\n".join(f"{r.source.name}: {r.error}" for r in err[:10]),
             )
 
+    def _on_zip_level_changed(self, _index: int) -> None:
+        lv = int(self.zip_level_combo.currentData())
+        self.cfg.raw.setdefault("pack", {})["zip_level"] = lv
+        self.cfg.raw["pack"]["zip_compression"] = "stored" if lv == 0 else "deflate"
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001
+            pass
+
     def on_pack(self, all_items: bool) -> None:
         items = self._selected(self.folder_table, self.folders, all_items)
         if not items:
             QMessageBox.information(self, "打包", "请先在右侧选择文件夹")
             return
         out = self.cfg.path("archive_processing.output_dir")
+        level = int(self.zip_level_combo.currentData())
         if QMessageBox.question(
             self, "确认打包",
             "程序只压缩文件夹内的文件和子文件夹，ZIP 根目录不会包含外层文件夹。\n"
-            "不会处理/重编号图片。请确认已完成人工整理，继续？",
+            "不会处理/重编号图片。\n"
+            f"压缩程度：{zip_level_label(level)}\n"
+            "请确认已完成人工整理，继续？",
         ) != QMessageBox.StandardButton.Yes:
             return
         self.status.setText("打包中…")
-        self._run(lambda: [pack_folder(p, out) for p in items], self._pack_done)
+        self._run(lambda: [pack_folder(p, out, level=level) for p in items], self._pack_done)
 
     def _pack_done(self, results) -> None:
         ok = sum(1 for r in results if r.status == "PACKED")

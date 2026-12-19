@@ -130,7 +130,7 @@ def extract_archive(archive: str | Path, dest: str | Path, cfg: Config) -> OpRes
     return OpResult(archive, dest, "EXTRACTED")
 
 
-def pack_folder(src: str | Path, output_dir: str | Path) -> OpResult:
+def pack_folder(src: str | Path, output_dir: str | Path, level: int | None = None) -> OpResult:
     src = Path(src)
     output_dir = Path(output_dir)
     if not src.is_dir():
@@ -139,7 +139,7 @@ def pack_folder(src: str | Path, output_dir: str | Path) -> OpResult:
     if target.exists():
         return OpResult(src, target, "ERROR", "target already exists")
     try:
-        pack_directory(src, target)
+        pack_directory(src, target, level=level)
     except Exception as exc:  # noqa: BLE001
         return OpResult(src, target, "ERROR", str(exc))
     return OpResult(src, target, "PACKED")

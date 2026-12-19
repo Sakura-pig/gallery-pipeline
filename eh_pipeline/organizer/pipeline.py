@@ -15,7 +15,7 @@ from .aren import ArenPreset
 from .extract import SevenZip, is_archive
 from .ingest import IngestResult, ingest_zip
 from .naming import canonical_name
-from .pack import pack_images
+from .pack import configured_zip_level, pack_images
 
 
 @dataclass
@@ -74,6 +74,7 @@ class Organizer:
             extract_dir, out_zip,
             width=int(self.cfg.get("naming.image_number_width", 5)),
             compression=str(self.cfg.get("pack.zip_compression", "deflate")),
+            level=configured_zip_level(self.cfg),
         )
         ingest = None
         if not dry_run:

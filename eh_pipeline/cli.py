@@ -18,6 +18,7 @@ from .eh.auth import EhAuth
 from .eh.client import EhClient
 from .http import AuthError, EhError, HttpClient, HttpError
 from .models import GalleryMeta
+from .organizer.pack import configured_zip_level
 
 log = logging.getLogger("ehp")
 
@@ -459,6 +460,7 @@ def cmd_archive(ctx: Context, args: argparse.Namespace) -> int:
             packed = pack_extracted(
                 rows, output_dir,
                 compression=str(ctx.cfg.get("pack.zip_compression", "deflate")),
+                level=configured_zip_level(ctx.cfg),
             )
             for r in packed:
                 print(f"{r.status}: {r.source} -> {r.output}" + (f" ({r.error})" if r.error else ""))
@@ -531,6 +533,7 @@ def cmd_nontorrent(ctx: Context, args: argparse.Namespace) -> int:
             cookies_file=cookie_file,
             proxy=ctx.cfg.get("network.proxy") or None,
             range_spec=args.range,
+            level=configured_zip_level(ctx.cfg),
         )
     if result.status != "PACKED":
         print(f"gallery-dl failed: {result.error}", file=sys.stderr)

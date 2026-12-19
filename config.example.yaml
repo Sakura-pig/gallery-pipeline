@@ -112,7 +112,8 @@ mytags:
   threshold: 0
   threshold_index: -1    # -1 = infer from positive weights; saved automatically
 pack:
-  zip_compression: deflate
+  zip_level: 0                # 0=仅存储(最快,默认) 1=极速 ... 9=极限压缩
+  zip_compression: stored     # 兼容旧项：stored 或 deflate，由 zip_level 主导
 
 logging:
   level: INFO

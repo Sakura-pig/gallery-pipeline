@@ -19,6 +19,7 @@ from ..organizer.archive_pipeline import (
     pack_extracted, rename_approved, scan_archives,
 )
 from ..organizer.extract import SevenZip
+from ..organizer.pack import ZIP_LEVEL_LABELS, configured_zip_level, zip_level_label
 from .ui_theme import hint, page_banner, primary, vsep
 from .workers import Worker
 
@@ -154,6 +155,16 @@ class ArchivePage(QWidget):
         exec_row.addWidget(self.rename_btn)
         exec_row.addWidget(self.extract_btn)
         exec_row.addWidget(self.pack_btn)
+        exec_row.addWidget(QLabel("压缩"))
+        self.zip_level_combo = QComboBox()
+        for lv, text in ZIP_LEVEL_LABELS:
+            self.zip_level_combo.addItem(text, lv)
+        current_lv = configured_zip_level(self.cfg)
+        idx = self.zip_level_combo.findData(current_lv)
+        self.zip_level_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.zip_level_combo.setToolTip("仅影响 ZIP 打包：Level 0 仅存储最快；1-9 为 deflate 压缩")
+        self.zip_level_combo.currentIndexChanged.connect(self._on_zip_level_changed)
+        exec_row.addWidget(self.zip_level_combo)
         exec_row.addStretch(1)
         exec_row.addWidget(hint("顺序：重命名 → 解压 → 整理 → 打包"))
         layout.addLayout(exec_row)
@@ -449,6 +460,15 @@ class ArchivePage(QWidget):
         if err:
             QMessageBox.warning(self, "解压结果", "\n".join(f"{r.source.name}: {r.error}" for r in err[:10]))
 
+    def _on_zip_level_changed(self, _index: int) -> None:
+        lv = int(self.zip_level_combo.currentData())
+        self.cfg.raw.setdefault("pack", {})["zip_level"] = lv
+        self.cfg.raw["pack"]["zip_compression"] = "stored" if lv == 0 else "deflate"
+        try:
+            self.cfg.save()
+        except Exception:  # noqa: BLE001 - quick setting should not block packing
+            pass
+
     def on_pack(self) -> None:
         self.sync_rows()
         rows = approved_rows(self.rows)
@@ -461,10 +481,12 @@ class ArchivePage(QWidget):
                 self, "打包", f"有 {len(missing)} 条尚未解压，请先执行“解压已通过”。"
             )
             return
+        level = int(self.zip_level_combo.currentData()) if hasattr(self, "zip_level_combo") else configured_zip_level(self.cfg)
         if QMessageBox.question(
             self, "确认打包",
             "程序只压缩文件夹内的文件和子文件夹，ZIP 根目录不会包含外层文件夹。\n"
             "不会自动剥离广告/页脚，也不会重编号。\n"
+            f"压缩程度：{zip_level_label(level)}\n"
             "请确认你已在解压目录中完成人工整理。继续？",
         ) != QMessageBox.StandardButton.Yes:
             return
@@ -474,6 +496,7 @@ class ArchivePage(QWidget):
             return pack_extracted(
                 self.rows, output_dir,
                 compression=str(self.cfg.get("pack.zip_compression", "deflate")),
+                level=level,
             )
 
         self.status.setText("打包中…")

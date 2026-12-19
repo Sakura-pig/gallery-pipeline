@@ -349,6 +349,7 @@ def pack_extracted(
     output_dir: str | Path,
     compression: str = "deflate",
     limit: int | None = None,
+    level: int | None = None,
 ) -> list[PackResult]:
     """Pack extracted directories into output ZIPs; never overwrite output."""
     output_dir = Path(output_dir)
@@ -372,7 +373,7 @@ def pack_extracted(
             out.append(PackResult(source, target, 0, "ERROR", "target already exists"))
             continue
         try:
-            info = pack_directory(source, target, compression=compression)
+            info = pack_directory(source, target, compression=compression, level=level)
             row["packed_zip"] = str(target)
             row["pages"] = str(info["pages"])
             out.append(PackResult(source, target, int(info["pages"]), "PACKED"))
