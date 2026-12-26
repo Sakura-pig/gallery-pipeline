@@ -20,6 +20,7 @@ from ..config import Config
 from .archive_page import ArchivePage
 from .datepicker import DatePicker
 from .extract_pack_page import ExtractPackPage
+from .front_tail_page import FrontTailPage
 from .login import LoginDialog
 from .service import Service
 from .settings import SettingsDialog
@@ -47,6 +48,7 @@ TAB_STEPS = [
     ("③ 无种待办", "没有种子的画廊：打开归档页（GP）或 gallery-dl 采集"),
     ("④ 包名处理", "扫描压缩包 → 人工审核包名 → 重命名/解压"),
     ("⑤ 解压/打包", "下载目录解压到待处理；人工整理后打包到归档"),
+    ("⑥ 首尾图片", "以大缩略图查看待处理文件夹的首尾图片：移出不需要的页面或恢复已移出图片"),
 ]
 
 JOB_STATE_COLORS = {
@@ -156,6 +158,9 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.archive_page, TAB_STEPS[3][0])
         self.extract_pack_page = ExtractPackPage(cfg, self)
         self.tabs.addTab(self.extract_pack_page, TAB_STEPS[4][0])
+        self.front_tail_page = FrontTailPage(cfg, self)
+        self.tabs.addTab(self.front_tail_page, TAB_STEPS[5][0])
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         for i, (_, tip) in enumerate(TAB_STEPS):
             self.tabs.setTabToolTip(i, tip)
 
@@ -451,6 +456,13 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(page, TAB_STEPS[2][0])
 
     # ------------------------------------------------------------- utilities
+    def _on_tab_changed(self, index: int) -> None:
+        widget = self.tabs.widget(index)
+        if widget is self.front_tail_page:
+            self.front_tail_page.refresh()
+        elif widget is self.extract_pack_page:
+            self.extract_pack_page.refresh()
+
     def log(self, message: str) -> None:
         self.log_box.appendPlainText(message)
         self.statusBar().showMessage(message[:120])
@@ -600,6 +612,7 @@ class MainWindow(QMainWindow):
             self.archive_page.refresh_paths()
             self.extract_pack_page.refresh_paths()
             self.extract_pack_page.refresh()
+            self.front_tail_page.refresh()
             self.auth_label.setText(self.service.auth_hint())
 
     def on_save_torrents(self, choose_dir: bool) -> None:

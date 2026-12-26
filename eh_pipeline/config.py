@@ -105,7 +105,7 @@ class Config:
             self.raw = d
         for key in ("app", "network", "auth", "search", "download",
                     "naming", "pack", "tags", "mytags", "logging",
-                    "archive_processing", "archive", "sites"):
+                    "archive_processing", "archive", "sites", "front_tail"):
             if not isinstance(d.get(key), dict):
                 d[key] = {}
         for key in ("qb", "thunder"):
@@ -148,6 +148,8 @@ class Config:
         d["archive_processing"].setdefault("other_dir", "other")
         d["archive_processing"].setdefault("index_dir", "")
         d["mytags"].setdefault("threshold", 0)
+        d["front_tail"].setdefault("per_side", 3)
+        d["front_tail"].setdefault("thumb_size", "large")
         workspace = str(d["app"].get("workspace_dir") or "").strip()
         if workspace:
             root = Path(workspace).expanduser()

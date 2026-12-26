@@ -115,6 +115,10 @@ pack:
   zip_level: 0                # 0=仅存储(最快,默认) 1=极速 ... 9=极限压缩
   zip_compression: stored     # 兼容旧项：stored 或 deflate，由 zip_level 主导
 
+front_tail:
+  per_side: 3                 # 首尾各显示几张（1-12），图片少时自动去重
+  thumb_size: large           # medium | large | xlarge
+
 logging:
   level: INFO
   file: data/logs/ehp.log
