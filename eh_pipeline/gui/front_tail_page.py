@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from ..config import Config
 from ..organizer.archive_ops import list_folders
 from ..organizer.front_tail import TrashStore, list_folder_images, select_head_tail
-from .ui_theme import hint, page_banner
+from .ui_theme import hint, page_banner, vsep
 
 THUMB_SIZES = [
     ("medium", "中缩略图（约 110×150）", 110, 150),
@@ -161,9 +161,23 @@ class FolderRow(QFrame):
         if not images:
             layout.addWidget(hint("文件夹内没有可预览的图片（jpg/png/webp/gif）。"))
             return
-        self._add_section(layout, f"首 {len(head)} 张", head, thumb_w, thumb_h)
+        # Head and tail columns side by side to halve the vertical height.
+        columns = QHBoxLayout()
+        columns.setSpacing(10)
+        self.head_section = self._make_section(
+            f"首 {len(head)} 张", head, thumb_w, thumb_h
+        )
+        columns.addWidget(self.head_section)
         if tail:
-            self._add_section(layout, f"尾 {len(tail)} 张", tail, thumb_w, thumb_h)
+            columns.addWidget(vsep())
+            self.tail_section = self._make_section(
+                f"尾 {len(tail)} 张", tail, thumb_w, thumb_h
+            )
+            columns.addWidget(self.tail_section)
+        else:
+            self.tail_section = None
+        columns.addStretch(1)
+        layout.addLayout(columns)
         if len(images) > len(head) + len(tail):
             note = hint(
                 f"中间还有 {len(images) - len(head) - len(tail)} 张未显示；"
@@ -171,11 +185,16 @@ class FolderRow(QFrame):
             )
             layout.addWidget(note)
 
-    def _add_section(self, parent_layout: QVBoxLayout, title: str,
-                     files: list[Path], thumb_w: int, thumb_h: int) -> None:
+    def _make_section(self, title: str, files: list[Path],
+                      thumb_w: int, thumb_h: int) -> QWidget:
+        box = QWidget()
+        box.setObjectName("frontTailSection")
+        vbox = QVBoxLayout(box)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        vbox.setSpacing(4)
         label = QLabel(title)
         label.setStyleSheet("color:#5a4a2f; font-weight:bold;")
-        parent_layout.addWidget(label)
+        vbox.addWidget(label)
         strip = QHBoxLayout()
         strip.setSpacing(8)
         for image in files:
@@ -187,7 +206,8 @@ class FolderRow(QFrame):
             self.tiles.append(tile)
             strip.addWidget(tile)
         strip.addStretch(1)
-        parent_layout.addLayout(strip)
+        vbox.addLayout(strip)
+        return box
 
 
 class FrontTailPage(QWidget):

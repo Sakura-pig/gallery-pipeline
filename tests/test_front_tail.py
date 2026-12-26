@@ -147,6 +147,16 @@ class FrontTailPageTests(unittest.TestCase):
             pm = row_a.tiles[0].image_label.pixmap()
             self.assertIsNotNone(pm)
             self.assertFalse(pm.isNull())
+            # head and tail columns are placed side by side (same top, tail to the right)
+            page.resize(1400, 900)
+            page.show()
+            self.app.processEvents()
+            row_a = page.rows[0]
+            self.assertIsNotNone(row_a.head_section)
+            self.assertIsNotNone(row_a.tail_section)
+            self.assertGreater(row_a.tail_section.x(), row_a.head_section.x())
+            self.assertLess(abs(row_a.tail_section.y() - row_a.head_section.y()), 8)
+            page.hide()
 
             # more/fewer control refreshes immediately
             page.per_side_spin.setValue(2)
