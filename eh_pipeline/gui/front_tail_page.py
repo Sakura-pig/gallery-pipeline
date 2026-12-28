@@ -4,14 +4,18 @@
 Deleting a thumbnail moves the file to a recoverable per-folder trash; the
 folder row keeps a "恢复已删除 (N)" button.  Every action refreshes the view
 immediately.
+
+Large batches: scanning runs in a worker thread, thumbnails decode
+asynchronously in a small thread pool, and delete/restore only rebuild the
+affected folder row (never re-scan every folder).
 """
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontMetrics, QImageReader, QPixmap
+from PySide6.QtCore import Qt, QThreadPool
+from PySide6.QtGui import QFontMetrics, QImage, QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QSpinBox, QToolButton, QVBoxLayout, QWidget,
@@ -21,6 +25,7 @@ from ..config import Config
 from ..organizer.archive_ops import list_folders
 from ..organizer.front_tail import TrashStore, list_folder_images, select_head_tail
 from .ui_theme import hint, page_banner, vsep
+from .workers import Worker
 
 THUMB_SIZES = [
     ("medium", "中缩略图（约 110×150）", 110, 150),
@@ -28,6 +33,7 @@ THUMB_SIZES = [
     ("xlarge", "超大缩略图（约 208×280）", 208, 280),
 ]
 DEFAULT_THUMB = "large"
+_PIX_CACHE_LIMIT = 600
 
 
 def _thumb_spec(name: str) -> tuple[str, str, int, int]:
@@ -40,18 +46,21 @@ def _thumb_spec(name: str) -> tuple[str, str, int, int]:
     return THUMB_SIZES[1]
 
 
-def load_thumbnail(path: Path, width: int, height: int) -> QPixmap:
-    """Decode an image at thumbnail size (no full-size bitmap kept)."""
+def load_thumbnail_image(path: str | Path, width: int, height: int) -> QImage:
+    """Decode an image at thumbnail size (thread-safe QImage, no full bitmap kept)."""
     reader = QImageReader(str(path))
     reader.setAutoTransform(True)
     size = reader.size()
     if size.isValid():
         scaled = size.scaled(width, height, Qt.AspectRatioMode.KeepAspectRatio)
         reader.setScaledSize(scaled)
-    image = reader.read()
-    if image.isNull():
-        return QPixmap()
-    return QPixmap.fromImage(image)
+    return reader.read()
+
+
+def load_thumbnail(path: Path, width: int, height: int) -> QPixmap:
+    """Synchronous convenience helper (GUI thread); workers use QImage."""
+    image = load_thumbnail_image(path, width, height)
+    return QPixmap() if image.isNull() else QPixmap.fromImage(image)
 
 
 class ThumbTile(QFrame):
@@ -63,6 +72,8 @@ class ThumbTile(QFrame):
         self.page = page
         self.folder = folder
         self.image = image
+        self.thumb_w = thumb_w
+        self.thumb_h = thumb_h
         self.setObjectName("thumbTile")
         self.setStyleSheet(
             "QFrame#thumbTile { background:#fffdf5; border:1px solid #c9c1a8;"
@@ -71,16 +82,11 @@ class ThumbTile(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(5, 5, 5, 4)
         layout.setSpacing(3)
-        self.image_label = QLabel("读取中…")
+        self.image_label = QLabel("加载中…")
         self.image_label.setFixedSize(thumb_w, thumb_h)
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image_label.setStyleSheet("background:#e8e4d6; color:#888;")
         self.image_label.setToolTip(str(image))
-        pixmap = load_thumbnail(image, thumb_w, thumb_h)
-        if pixmap.isNull():
-            self.image_label.setText("无法预览")
-        else:
-            self.image_label.setPixmap(pixmap)
         layout.addWidget(self.image_label)
         metrics = QFontMetrics(self.font())
         short = metrics.elidedText(rel_text, Qt.TextElideMode.ElideMiddle, thumb_w)
@@ -103,6 +109,26 @@ class ThumbTile(QFrame):
         self.delete_btn.move(thumb_w - 24 - 3, 3)
         self.delete_btn.raise_()
         self.delete_btn.clicked.connect(self._delete_clicked)
+        # Thumbnail decoding is asynchronous; cached pixmaps are reused at once.
+        key = page.thumb_key(image, thumb_w, thumb_h)
+        cached = page.pix_cache.get(key)
+        if cached is not None and not cached.isNull():
+            self.set_pixmap(cached)
+        else:
+            page.request_thumbnail(self, key)
+
+    def set_pixmap(self, pixmap: QPixmap) -> None:
+        try:
+            self.image_label.setPixmap(pixmap)
+            self.image_label.setText("")
+        except RuntimeError:
+            pass  # tile was rebuilt while the thumbnail was decoding
+
+    def set_unavailable(self) -> None:
+        try:
+            self.image_label.setText("无法预览")
+        except RuntimeError:
+            pass
 
     def _delete_clicked(self) -> None:
         self.page.delete_image(self.folder, self.image)
@@ -112,7 +138,9 @@ class FolderRow(QFrame):
     """One pending folder: header + restore button + head/tail thumbnails."""
 
     def __init__(self, page: "FrontTailPage", folder: Path, per_side: int,
-                 thumb_w: int, thumb_h: int, parent=None):
+                 thumb_w: int, thumb_h: int, parent=None,
+                 images: list[Path] | None = None,
+                 deleted: int | None = None):
         super().__init__(parent)
         self.page = page
         self.folder = folder
@@ -127,11 +155,14 @@ class FolderRow(QFrame):
         layout.setContentsMargins(8, 6, 8, 8)
         layout.setSpacing(5)
 
-        images = list_folder_images(folder)
-        self.images = images
-        head, tail = select_head_tail(images, per_side)
+        if images is None:
+            images = list_folder_images(folder)
+        if deleted is None:
+            deleted = page.trash.count_deleted(folder)
+        self.images = list(images)
+        self.deleted_count = int(deleted)
+        head, tail = select_head_tail(self.images, per_side)
         self.head, self.tail = head, tail
-        deleted = page.trash.count_deleted(folder)
 
         header = QHBoxLayout()
         header.setSpacing(8)
@@ -140,7 +171,7 @@ class FolderRow(QFrame):
         name.setToolTip(str(folder))
         name.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         header.addWidget(name, 1)
-        stats = QLabel(f"共 {len(images)} 张图 · 每端显示 {per_side} 张")
+        stats = QLabel(f"共 {len(self.images)} 张图 · 每端显示 {per_side} 张")
         stats.setStyleSheet("color:#6b5d3e;")
         header.addWidget(stats)
         if deleted:
@@ -158,7 +189,7 @@ class FolderRow(QFrame):
         header.addWidget(open_btn)
         layout.addLayout(header)
 
-        if not images:
+        if not self.images:
             layout.addWidget(hint("文件夹内没有可预览的图片（jpg/png/webp/gif）。"))
             return
         # Head and tail columns side by side to halve the vertical height.
@@ -178,9 +209,9 @@ class FolderRow(QFrame):
             self.tail_section = None
         columns.addStretch(1)
         layout.addLayout(columns)
-        if len(images) > len(head) + len(tail):
+        if len(self.images) > len(head) + len(tail):
             note = hint(
-                f"中间还有 {len(images) - len(head) - len(tail)} 张未显示；"
+                f"中间还有 {len(self.images) - len(head) - len(tail)} 张未显示；"
                 "调大“每端显示”可查看更多。"
             )
             layout.addWidget(note)
@@ -216,6 +247,18 @@ class FrontTailPage(QWidget):
         self.cfg = cfg
         self.trash = TrashStore(cfg.path("app.data_dir") / "trash" / "front_tail")
         self.rows: list[FolderRow] = []
+        self._scans: set[Worker] = set()
+        self._thumbs: set[Worker] = set()
+        self._scan_generation = 0
+        self._thumb_waiters: dict[tuple, list[ThumbTile]] = {}
+        self._thumb_inflight: set[tuple] = set()
+        self._thumb_failed: set[tuple] = set()
+        self.pix_cache: dict[tuple, QPixmap] = {}
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(2)
+        self.thumb_pool = QThreadPool(self)
+        self.thumb_pool.setMaxThreadCount(4)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
@@ -258,13 +301,13 @@ class FrontTailPage(QWidget):
         self.scroll.setWidget(self._inner)
         layout.addWidget(self.scroll, 1)
 
-        self.status = QLabel("")
+        self.status = QLabel("切换到本页时加载待处理文件夹。")
         self.status.setStyleSheet("color:#6b5d3e;")
         layout.addWidget(self.status)
 
         self.per_side_spin.valueChanged.connect(self._on_prefs_changed)
         self.thumb_combo.currentIndexChanged.connect(self._on_prefs_changed)
-        self.refresh()
+        # Lazy: do NOT scan/decode in the constructor so app startup stays fast.
 
     # ------------------------------------------------------------ preferences
     def _cfg_per_side(self) -> int:
@@ -286,45 +329,160 @@ class FrontTailPage(QWidget):
             pass
         self.refresh()
 
+    # ------------------------------------------------------------ thumbnails
+    @staticmethod
+    def thumb_key(image: Path, width: int, height: int) -> tuple:
+        try:
+            mtime = image.stat().st_mtime_ns
+        except OSError:
+            mtime = 0
+        return (str(image), mtime, int(width), int(height))
+
+    def request_thumbnail(self, tile: ThumbTile, key: tuple) -> None:
+        if key in self._thumb_failed:
+            tile.set_unavailable()
+            return
+        if key in self.pix_cache:
+            tile.set_pixmap(self.pix_cache[key])
+            return
+        if key in self._thumb_inflight:
+            self._thumb_waiters.setdefault(key, []).append(tile)
+            return
+        self._thumb_inflight.add(key)
+        self._thumb_waiters[key] = [tile]
+        worker = Worker(load_thumbnail_image, tile.image, tile.thumb_w, tile.thumb_h)
+        self._thumbs.add(worker)
+
+        def done(image, w=worker, k=key):
+            self._thumbs.discard(w)
+            self._thumb_inflight.discard(k)
+            waiters = self._thumb_waiters.pop(k, [])
+            if not isinstance(image, QImage) or image.isNull():
+                self._thumb_failed.add(k)
+                for t in waiters:
+                    t.set_unavailable()
+                return
+            pixmap = QPixmap.fromImage(image)
+            if len(self.pix_cache) >= _PIX_CACHE_LIMIT:
+                self.pix_cache.clear()
+            self.pix_cache[k] = pixmap
+            for t in waiters:
+                t.set_pixmap(pixmap)
+
+        def failed(_msg, w=worker, k=key):
+            self._thumbs.discard(w)
+            self._thumb_inflight.discard(k)
+            self._thumb_failed.add(k)
+            for t in self._thumb_waiters.pop(k, []):
+                t.set_unavailable()
+
+        worker.signals.done.connect(done)
+        worker.signals.error.connect(failed)
+        self.thumb_pool.start(worker)
+
     # ---------------------------------------------------------------- display
     def refresh(self) -> None:
+        """Rescan folders in a worker thread; never blocks the GUI."""
+        self._scan_generation += 1
+        generation = self._scan_generation
+        self.status.setText("正在扫描待处理文件夹…")
         work = self.cfg.path("archive_processing.work_dir")
-        folders = list_folders(work) if work.is_dir() else []
-        folders = [f for f in folders if not f.name.startswith(".")]
-        bar = self.scroll.verticalScrollBar()
-        scroll_pos = bar.value()
+
+        def scan():
+            folders = []
+            if work.is_dir():
+                folders = [f for f in list_folders(work) if not f.name.startswith(".")]
+            models = []
+            for folder in folders:
+                try:
+                    images = list_folder_images(folder)
+                except OSError:
+                    images = []
+                try:
+                    deleted = self.trash.count_deleted(folder)
+                except OSError:
+                    deleted = 0
+                models.append((folder, images, deleted))
+            return models
+
+        worker = Worker(scan)
+        self._scans.add(worker)
+        worker.signals.done.connect(
+            lambda models, w=worker, g=generation: self._scan_done(w, g, models)
+        )
+        worker.signals.error.connect(lambda msg, w=worker: self._scan_error(w, msg))
+        self.pool.start(worker)
+
+    def _scan_error(self, worker: Worker, message: str) -> None:
+        self._scans.discard(worker)
+        self.status.setText("扫描失败：" + message.splitlines()[0][:120])
+
+    def _scan_done(self, worker: Worker, generation: int, models: list) -> None:
+        self._scans.discard(worker)
+        if generation != self._scan_generation:
+            return  # a newer refresh superseded this scan
+        self._render_models(models)
+
+    def _clear_rows(self) -> None:
         while self._rows_layout.count():
             item = self._rows_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
         self.rows = []
+
+    def _render_models(self, models: list) -> None:
+        self._inner.setUpdatesEnabled(False)
+        self._clear_rows()
         per_side = self.per_side_spin.value()
         _key, _label, tw, th = _thumb_spec(self.thumb_combo.currentData())
-        total_images = 0
-        total_deleted = 0
-        if not folders:
+        if not models:
+            work = self.cfg.path("archive_processing.work_dir")
             empty = QLabel(f"待处理目录为空：{work}\n先到“解压/打包”页把下载的压缩包解压到这里。")
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty.setStyleSheet("color:#8a7b56; padding:40px;")
             empty.setWordWrap(True)
             self._rows_layout.addWidget(empty)
-        for folder in folders:
-            row = FolderRow(self, folder, per_side, tw, th)
+            self._rows_layout.addStretch(1)
+            self._inner.setUpdatesEnabled(True)
+            self.status.setText("待处理文件夹 0 个")
+            return
+        for folder, images, deleted in models:
+            row = FolderRow(self, folder, per_side, tw, th,
+                            images=images, deleted=deleted)
             self.rows.append(row)
             self._rows_layout.addWidget(row)
-            total_images += len(row.images)
-            total_deleted += self.trash.count_deleted(folder)
-        if folders:
-            self._rows_layout.addStretch(1)
-            self.status.setText(
-                f"待处理文件夹 {len(folders)} 个 · 图片 {total_images} 张 · 已移出 {total_deleted} 张（可恢复）"
-            )
-        else:
-            self._rows_layout.addStretch(1)
-            self.status.setText("待处理文件夹 0 个")
-        if scroll_pos:
-            bar.setValue(min(scroll_pos, bar.maximum()))
+        self._rows_layout.addStretch(1)
+        self._inner.setUpdatesEnabled(True)
+        self._update_status()
+
+    def _update_status(self) -> None:
+        total_images = sum(len(r.images) for r in self.rows)
+        total_deleted = sum(r.deleted_count for r in self.rows)
+        self.status.setText(
+            f"待处理文件夹 {len(self.rows)} 个 · 图片 {total_images} 张 · "
+            f"已移出 {total_deleted} 张（可恢复）"
+        )
+
+    def _replace_row(self, old_row: FolderRow, images: list[Path], deleted: int) -> None:
+        """Rebuild only one folder row after delete/restore (no full rescan)."""
+        try:
+            idx = self.rows.index(old_row)
+        except ValueError:
+            self.refresh()
+            return
+        per_side = self.per_side_spin.value()
+        _key, _label, tw, th = _thumb_spec(self.thumb_combo.currentData())
+        new_row = FolderRow(self, old_row.folder, per_side, tw, th,
+                            images=images, deleted=deleted)
+        self.rows[idx] = new_row
+        self._rows_layout.insertWidget(idx, new_row)
+        old_row.hide()
+        old_row.setParent(None)
+        old_row.deleteLater()
+        self._update_status()
+        if idx < 0 or idx >= len(self.rows):
+            self.refresh()
 
     # ---------------------------------------------------------------- actions
     def delete_image(self, folder: Path, image: Path) -> None:
@@ -333,12 +491,25 @@ class FrontTailPage(QWidget):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "移出图片", str(exc))
             return
-        self.refresh()
+        row = next((r for r in self.rows if r.folder == folder), None)
+        if row is None:
+            self.refresh()
+        else:
+            target = image.resolve() if hasattr(image, "resolve") else image
+            remaining = [p for p in row.images if p != target]
+            deleted = self.trash.count_deleted(folder)
+            self._replace_row(row, remaining, deleted)
         self.status.setText(f"已移出：{image.name}（可在文件夹行“恢复已删除”找回）")
 
     def restore_folder(self, folder: Path) -> None:
         restored, errors = self.trash.restore_all(folder)
-        self.refresh()
+        row = next((r for r in self.rows if r.folder == folder), None)
+        if row is None:
+            self.refresh()
+        else:
+            images = list_folder_images(folder)
+            deleted = self.trash.count_deleted(folder)
+            self._replace_row(row, images, deleted)
         if errors:
             QMessageBox.warning(
                 self, "恢复已删除",
@@ -356,3 +527,10 @@ class FrontTailPage(QWidget):
                 QMessageBox.information(self, "打开文件夹", f"目录不存在：{folder}")
         except OSError as exc:
             QMessageBox.warning(self, "打开文件夹", str(exc))
+
+    def shutdown(self) -> None:
+        """Best-effort wait for background thumbnail/scan jobs on app close."""
+        self.pool.clear()
+        self.thumb_pool.clear()
+        self.pool.waitForDone(800)
+        self.thumb_pool.waitForDone(800)

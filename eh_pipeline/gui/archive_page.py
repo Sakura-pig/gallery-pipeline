@@ -279,6 +279,7 @@ class ArchivePage(QWidget):
         for i, row in enumerate(self.rows):
             if self._matches(row):
                 self.visible_rows.append(i)
+        self.table.setUpdatesEnabled(False)
         self.table.setRowCount(0)
         self.table.setRowCount(len(self.visible_rows))
         for table_i, row_i in enumerate(self.visible_rows):
@@ -317,7 +318,11 @@ class ArchivePage(QWidget):
             if conflict.text():
                 conflict.setForeground(Qt.GlobalColor.red)
             self.table.setItem(table_i, 6, conflict)
-        self.table.resizeRowsToContents()
+        if len(self.visible_rows) <= 400:
+            self.table.resizeRowsToContents()
+        else:
+            self.table.verticalHeader().setDefaultSectionSize(26)
+        self.table.setUpdatesEnabled(True)
         approved = sum(1 for r in self.rows if is_approved(r.get("approved")))
         self.count_label.setText(f"{len(self.visible_rows)} / {len(self.rows)} 条 · 通过 {approved}")
 

@@ -2,6 +2,7 @@
 import os
 import struct
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -132,12 +133,37 @@ class FrontTailPageTests(unittest.TestCase):
         make_images(b, 2)
         return cfg, a, b
 
+    def _wait(self, cond, timeout: float = 6.0) -> bool:
+        end = time.time() + timeout
+        while time.time() < end:
+            self.app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.01)
+        return bool(cond())
+
+    def _tiles_ready(self, page) -> bool:
+        if not page.rows:
+            return False
+        for row in page.rows:
+            for tile in row.tiles:
+                pm = tile.image_label.pixmap()
+                if pm is None or pm.isNull():
+                    return False
+        return True
+
     def test_rows_tiles_prefs_delete_restore(self):
         from eh_pipeline.gui.front_tail_page import FrontTailPage
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg, a, b = self._make(tmp)
             page = FrontTailPage(cfg)
+            # loading is lazy + asynchronous: nothing is decoded in the constructor
+            self.assertEqual(page.rows, [])
+            page.refresh()
+            # refresh() only schedules the scan and returns immediately
+            self.assertEqual(page.rows, [])
+            self.assertTrue(self._wait(lambda: len(page.rows) == 2 and self._tiles_ready(page)))
             self.assertEqual([r.folder.name for r in page.rows], ["Album A", "Album B"])
             row_a, row_b = page.rows
             self.assertEqual(len(row_a.tiles), 6)   # 3 head + 3 tail
@@ -158,17 +184,29 @@ class FrontTailPageTests(unittest.TestCase):
             self.assertLess(abs(row_a.tail_section.y() - row_a.head_section.y()), 8)
             page.hide()
 
-            # more/fewer control refreshes immediately
+            # more/fewer control refreshes (async) immediately
             page.per_side_spin.setValue(2)
-            row_a = page.rows[0]
-            self.assertEqual(len(row_a.tiles), 4)
+            self.assertTrue(self._wait(
+                lambda: len(page.rows) == 2 and len(page.rows[0].tiles) == 4
+                and self._tiles_ready(page)
+            ))
             self.assertEqual(cfg.get("front_tail.per_side"), 2)
             page.thumb_combo.setCurrentIndex(page.thumb_combo.findData("xlarge"))
-            self.assertEqual(page.rows[0].tiles[0].image_label.width(), 208)
+            self.assertTrue(self._wait(
+                lambda: page.rows and page.rows[0].tiles[0].image_label.width() == 208
+                and self._tiles_ready(page)
+            ))
 
             # delete first head image -> file gone, refresh, restore button enabled
             page.per_side_spin.setValue(3)
+            self.assertTrue(self._wait(
+                lambda: page.rows and len(page.rows[0].tiles) == 6 and self._tiles_ready(page)
+            ))
             page.thumb_combo.setCurrentIndex(page.thumb_combo.findData("large"))
+            self.assertTrue(self._wait(
+                lambda: page.rows and page.rows[0].tiles[0].image_label.width() == 156
+                and self._tiles_ready(page)
+            ))
             first = page.rows[0].tiles[0].image
             page.rows[0].tiles[0].delete_btn.click()
             self.assertFalse(first.exists())
@@ -177,6 +215,7 @@ class FrontTailPageTests(unittest.TestCase):
             self.assertIn("(1)", row_a.restore_btn.text())
             self.assertEqual(len(row_a.tiles), 6)
             self.assertNotIn(first, row_a.images)
+            self.assertTrue(self._wait(lambda: self._tiles_ready(page)))
 
             # restore -> file back, button disabled
             page.restore_folder(a)
@@ -184,6 +223,8 @@ class FrontTailPageTests(unittest.TestCase):
             row_a = page.rows[0]
             self.assertFalse(row_a.restore_btn.isEnabled())
             self.assertIn(first.name, [p.name for p in row_a.images])
+            self.assertTrue(self._wait(lambda: self._tiles_ready(page)))
+            page.shutdown()
             page.close()
 
 

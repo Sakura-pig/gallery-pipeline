@@ -32,6 +32,8 @@ class ExtractPackPage(QWidget):
         self.cfg = cfg
         self.pool = QThreadPool.globalInstance()
         self._workers = set()
+        self._refresh_workers = set()
+        self._refresh_generation = 0
         self._busy = False
         self.packages: list[Path] = []
         self.folders: list[Path] = []
@@ -190,25 +192,71 @@ class ExtractPackPage(QWidget):
             QMessageBox.warning(self, "打开目录", str(exc))
 
     def refresh(self) -> None:
-        self.packages = list_packages(self.cfg.path("archive_processing.input_dir"))
-        self.folders = list_folders(self.cfg.path("archive_processing.work_dir"))
-        self.pkg_table.setRowCount(len(self.packages))
-        for i, p in enumerate(self.packages):
+        """Scan both directories off the GUI thread (large batches stay responsive)."""
+        self._refresh_generation += 1
+        generation = self._refresh_generation
+        input_dir = self.cfg.path("archive_processing.input_dir")
+        work_dir = self.cfg.path("archive_processing.work_dir")
+        self.status.setText("正在扫描目录…")
+
+        def scan():
+            packages = []
+            for p in list_packages(input_dir):
+                try:
+                    size = p.stat().st_size
+                except OSError:
+                    size = 0
+                packages.append((p, size))
+            folders = []
+            for p in list_folders(work_dir):
+                if p.name.startswith("."):
+                    continue
+                try:
+                    count = sum(1 for x in p.rglob("*") if x.is_file())
+                except OSError:
+                    count = 0
+                folders.append((p, count))
+            return packages, folders
+
+        worker = Worker(scan)
+        self._refresh_workers.add(worker)
+        worker.signals.done.connect(
+            lambda res, w=worker, g=generation: self._refresh_done(w, g, res)
+        )
+        worker.signals.error.connect(lambda msg, w=worker: self._refresh_error(w, msg))
+        self.pool.start(worker)
+
+    def _refresh_error(self, worker, message: str) -> None:
+        self._refresh_workers.discard(worker)
+        self.status.setText("扫描目录失败：" + message.splitlines()[0][:120])
+
+    def _refresh_done(self, worker, generation: int, result) -> None:
+        self._refresh_workers.discard(worker)
+        if generation != self._refresh_generation:
+            return  # superseded by a newer refresh
+        packages, folders = result
+        self.packages = [p for p, _ in packages]
+        self.folders = [p for p, _ in folders]
+        self.pkg_table.setUpdatesEnabled(False)
+        self.folder_table.setUpdatesEnabled(False)
+        self.pkg_table.setRowCount(len(packages))
+        for i, (p, size) in enumerate(packages):
             name = QTableWidgetItem(p.name)
             name.setToolTip(str(p))
             self.pkg_table.setItem(i, 0, name)
-            size = QTableWidgetItem(f"{p.stat().st_size / 1024 / 1024:.1f} MiB")
-            size.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self.pkg_table.setItem(i, 1, size)
-        self.folder_table.setRowCount(len(self.folders))
-        for i, p in enumerate(self.folders):
-            count = sum(1 for x in p.rglob("*") if x.is_file())
+            sz = QTableWidgetItem(f"{size / 1024 / 1024:.1f} MiB")
+            sz.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.pkg_table.setItem(i, 1, sz)
+        self.folder_table.setRowCount(len(folders))
+        for i, (p, count) in enumerate(folders):
             name = QTableWidgetItem(p.name)
             name.setToolTip(str(p))
             self.folder_table.setItem(i, 0, name)
             num = QTableWidgetItem(str(count))
             num.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.folder_table.setItem(i, 1, num)
+        self.pkg_table.setUpdatesEnabled(True)
+        self.folder_table.setUpdatesEnabled(True)
         self.pkg_count_label.setText(f"压缩包 {len(self.packages)} 个")
         self.folder_count_label.setText(f"文件夹 {len(self.folders)} 个")
         self.status.setText(

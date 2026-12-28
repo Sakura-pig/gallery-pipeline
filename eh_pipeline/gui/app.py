@@ -888,6 +888,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self.timer.stop()
+        self.front_tail_page.shutdown()
         self.thumbs.pool.waitForDone(1500)
         done = self.pool.waitForDone(5000)
         # Never close sqlite under a still-running scan worker.
