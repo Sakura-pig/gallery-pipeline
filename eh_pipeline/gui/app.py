@@ -653,11 +653,10 @@ class MainWindow(QMainWindow):
     def refresh_jobs(self) -> None:
         rows = self.service.jobs()
         t = self.job_table
-        t.setRowCount(0)
+        t.setUpdatesEnabled(False)
+        t.setRowCount(len(rows))
         active = 0
-        for r in rows:
-            i = t.rowCount()
-            t.insertRow(i)
+        for i, r in enumerate(rows):
             state = str(r["state"])
             if state in {"QUEUED", "DOWNLOADING", "STALLED", "PLANNED"}:
                 active += 1
@@ -675,6 +674,7 @@ class MainWindow(QMainWindow):
                 if j in (4, 5):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 t.setItem(i, j, item)
+        t.setUpdatesEnabled(True)
         self.job_count_label.setText(f"共 {len(rows)} 条 · 进行中 {active}")
         self._update_status_counts()
 

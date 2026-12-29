@@ -233,18 +233,22 @@ class TagCenterDialog(QDialog):
         self._loading = False
 
     def _render(self) -> None:
-        self.table.clearSpans()
-        self.table.setRowCount(len(self.rows) + 1)
-        tag_i = 0
-        for row_i in range(len(self.rows) + 1):
-            if row_i == self.cutoff:
-                self._render_separator(row_i)
-                self.sep_row = row_i
-                continue
-            if tag_i >= len(self.rows):
-                break
-            self._render_tag(row_i, self.rows[tag_i])
-            tag_i += 1
+        self.table.setUpdatesEnabled(False)
+        try:
+            self.table.clearSpans()
+            self.table.setRowCount(len(self.rows) + 1)
+            tag_i = 0
+            for row_i in range(len(self.rows) + 1):
+                if row_i == self.cutoff:
+                    self._render_separator(row_i)
+                    self.sep_row = row_i
+                    continue
+                if tag_i >= len(self.rows):
+                    break
+                self._render_tag(row_i, self.rows[tag_i])
+                tag_i += 1
+        finally:
+            self.table.setUpdatesEnabled(True)
 
     def _render_separator(self, row: int) -> None:
         item = QTableWidgetItem("────────  下载分隔线：以上下载 / 以下不下载  ────────")

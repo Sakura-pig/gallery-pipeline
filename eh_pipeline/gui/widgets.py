@@ -6,7 +6,7 @@ import html
 import time
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QPoint, QRect, QSize, QRunnable, QThreadPool, Qt, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, QSize, QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLayout, QLayoutItem, QPushButton,
@@ -510,6 +510,17 @@ class GalleryList(QScrollArea):
         self.on_nontorrent = on_nontorrent
         self.rows: list[dict[str, Any]] = []
         self.mode = "compact"
+        # Rows are added in small batches so hundreds/thousands of results do
+        # not freeze the GUI; the window can paint between batches.
+        self._batch_size = 25
+        self._render_gen = 0
+        self._pending: list[dict[str, Any]] = []
+        self._batch_index = 0
+        self._render_layout = None
+        self._render_mode = "compact"
+        self._batch_timer = QTimer(self)
+        self._batch_timer.setSingleShot(True)
+        self._batch_timer.timeout.connect(self._render_next_batch)
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -524,6 +535,9 @@ class GalleryList(QScrollArea):
         self._render()
 
     def _render(self) -> None:
+        self._render_gen += 1
+        self._batch_timer.stop()
+        scroll_value = self.verticalScrollBar().value()
         old = self.takeWidget()
         if old is not None:
             old.deleteLater()
@@ -534,22 +548,53 @@ class GalleryList(QScrollArea):
             layout = QVBoxLayout(inner)
             layout.setContentsMargins(6, 6, 6, 6)
             layout.setSpacing(4)
-        for data in self.rows:
-            if self.mode == "grid":
-                layout.addWidget(GalleryCard(
-                    data, self.service, self.thumbs,
-                    self.on_collect, self.on_download, self.on_open,
-                    action_mode=self.action_mode, on_secondary=self.on_secondary,
-                    on_thunder=self.on_thunder, on_nontorrent=self.on_nontorrent,
-                ))
-            else:
-                layout.addWidget(GalleryRow(
-                    data, self.service, self.thumbs,
-                    self.on_collect, self.on_download, self.on_open,
-                    mode=self.mode, action_mode=self.action_mode,
-                    on_secondary=self.on_secondary, on_thunder=self.on_thunder,
-                    on_nontorrent=self.on_nontorrent,
-                ))
-        if self.mode != "grid":
-            layout.addStretch(1)
         self.setWidget(inner)
+        self._render_layout = layout
+        self._render_mode = self.mode
+        self._pending = list(self.rows)
+        self._batch_index = 0
+        self._restore_scroll = scroll_value
+        self._render_next_batch()
+
+    def _make_row_widget(self, data: dict[str, Any]):
+        if self._render_mode == "grid":
+            return GalleryCard(
+                data, self.service, self.thumbs,
+                self.on_collect, self.on_download, self.on_open,
+                action_mode=self.action_mode, on_secondary=self.on_secondary,
+                on_thunder=self.on_thunder, on_nontorrent=self.on_nontorrent,
+            )
+        return GalleryRow(
+            data, self.service, self.thumbs,
+            self.on_collect, self.on_download, self.on_open,
+            mode=self._render_mode, action_mode=self.action_mode,
+            on_secondary=self.on_secondary, on_thunder=self.on_thunder,
+            on_nontorrent=self.on_nontorrent,
+        )
+
+    def _render_next_batch(self) -> None:
+        layout = self._render_layout
+        if layout is None:
+            return
+        end = min(self._batch_index + self._batch_size, len(self._pending))
+        try:
+            for i in range(self._batch_index, end):
+                layout.addWidget(self._make_row_widget(self._pending[i]))
+        except RuntimeError:
+            return  # list widget was closed while batches were pending
+        self._batch_index = end
+        if self._batch_index < len(self._pending):
+            self._batch_timer.start(0)
+            return
+        if self._render_mode != "grid":
+            layout.addStretch(1)
+        pos = getattr(self, "_restore_scroll", 0)
+        if pos:
+            QTimer.singleShot(0, lambda p=pos: self._restore_scroll_pos(p))
+
+    def _restore_scroll_pos(self, pos: int) -> None:
+        try:
+            bar = self.verticalScrollBar()
+            bar.setValue(min(pos, bar.maximum()))
+        except RuntimeError:
+            pass
