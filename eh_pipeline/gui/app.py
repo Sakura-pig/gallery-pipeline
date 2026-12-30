@@ -24,6 +24,7 @@ from .front_tail_page import FrontTailPage
 from .login import LoginDialog
 from .service import Service
 from .settings import SettingsDialog
+from .simple_rename_page import SimpleRenamePage
 from .tagcenter import TagCenterDialog
 from .ui_theme import (
     APP_QSS, danger, data_table, page_banner, primary, toolbar_row, vsep,
@@ -49,6 +50,7 @@ TAB_STEPS = [
     ("④ 包名处理", "扫描压缩包 → 人工审核包名 → 重命名/解压"),
     ("⑤ 解压/打包", "下载目录解压到待处理；人工整理后打包到归档"),
     ("⑥ 首尾图片", "以大缩略图查看待处理文件夹的首尾图片：移出不需要的页面或恢复已移出图片"),
+    ("⑦ 简单重命名", "按 常用.aren 规则清理标记/替换标记/重新编号：先预览，再应用，可撤销"),
 ]
 
 JOB_STATE_COLORS = {
@@ -160,6 +162,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.extract_pack_page, TAB_STEPS[4][0])
         self.front_tail_page = FrontTailPage(cfg, self)
         self.tabs.addTab(self.front_tail_page, TAB_STEPS[5][0])
+        self.simple_rename_page = SimpleRenamePage(cfg, self)
+        self.tabs.addTab(self.simple_rename_page, TAB_STEPS[6][0])
         self.tabs.currentChanged.connect(self._on_tab_changed)
         for i, (_, tip) in enumerate(TAB_STEPS):
             self.tabs.setTabToolTip(i, tip)
@@ -460,6 +464,8 @@ class MainWindow(QMainWindow):
         widget = self.tabs.widget(index)
         if widget is self.front_tail_page:
             self.front_tail_page.refresh()
+        elif widget is self.simple_rename_page:
+            self.simple_rename_page.refresh_preview()
         elif widget is self.extract_pack_page:
             self.extract_pack_page.refresh()
 
@@ -613,6 +619,7 @@ class MainWindow(QMainWindow):
             self.extract_pack_page.refresh_paths()
             self.extract_pack_page.refresh()
             self.front_tail_page.refresh()
+            self.simple_rename_page.refresh_preview()
             self.auth_label.setText(self.service.auth_hint())
 
     def on_save_torrents(self, choose_dir: bool) -> None:
@@ -889,6 +896,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802
         self.timer.stop()
         self.front_tail_page.shutdown()
+        self.simple_rename_page.shutdown()
         self.thumbs.pool.waitForDone(1500)
         done = self.pool.waitForDone(5000)
         # Never close sqlite under a still-running scan worker.
