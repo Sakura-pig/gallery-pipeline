@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time
 
 from PySide6.QtCore import Qt, QThreadPool, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
-    QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QInputDialog, QLabel,
+    QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from ..config import Config
+from ..organizer.rename_rules import RenameRuleStore, ReplaceRule
 from ..organizer.simple_rename import (
-    PRESET_NOTE, RenamePlan, apply_rules, build_plan, undo_batch,
+    PRESET_NOTE, RuleError, RenamePlan, apply_rules, build_plan, undo_batch,
+    validate_rules,
 )
 from .ui_theme import hint, page_banner, primary
 from .workers import Worker
@@ -39,6 +43,15 @@ class SimpleRenamePage(QWidget):
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(250)
         self._debounce.timeout.connect(self.refresh_preview)
+        self.rule_store = RenameRuleStore(
+            cfg.path("app.data_dir") / "rename_rulesets.json"
+        )
+        self._rules_loading = False
+        self._current_ruleset = self.rule_store.active_name
+        self._rules_save_timer = QTimer(self)
+        self._rules_save_timer.setSingleShot(True)
+        self._rules_save_timer.setInterval(350)
+        self._rules_save_timer.timeout.connect(lambda: self._save_ruleset(trigger_preview=True))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -81,9 +94,9 @@ class SimpleRenamePage(QWidget):
         self.clean_chk = QCheckBox("① 清理标记（removepattern）")
         self.clean_chk.setChecked(True)
         self.clean_chk.setToolTip("移除 (C99)、杂志括号、[汉化]/[DL版]/[Digital] 等标记；首个 [社团/画师] 括号受保护")
-        self.replace_chk = QCheckBox("② 替换标记（listreplace）")
+        self.replace_chk = QCheckBox("② 替换 / 删除（当前规则集）")
         self.replace_chk.setChecked(True)
-        self.replace_chk.setToolTip("[Colorized]→ 全彩，[無修正]→ 无修，[Uncensored]/[AI] 移除（忽略大小写）")
+        self.replace_chk.setToolTip("按下表中的规则依次替换/删除文本；规则集可新建、切换、编辑并保存在应用内")
         self.renumber_chk = QCheckBox("③ 重新编号（newname）")
         self.renumber_chk.setChecked(True)
         self.renumber_chk.setToolTip("对应 000<Inc NrDir:1>：每个目录各自从起始号连续编号；会覆盖前两步的名称结果")
@@ -106,7 +119,75 @@ class SimpleRenamePage(QWidget):
         numrow.addWidget(hint("重新编号会覆盖前两步（与常用.aren 一致）：001.ext、002.ext… 每个子目录分别计数"))
         numrow.addStretch(1)
         rl.addLayout(numrow)
+
+        setrow = QHBoxLayout()
+        setrow.setSpacing(6)
+        setrow.addWidget(QLabel("替换规则集"))
+        self.ruleset_combo = QComboBox()
+        self.ruleset_combo.setMinimumWidth(150)
+        self.ruleset_combo.setToolTip("选择要编辑/使用的规则集（规则集1、规则集2……）")
+        self.ruleset_combo.currentIndexChanged.connect(self._on_ruleset_selected)
+        setrow.addWidget(self.ruleset_combo)
+        self.new_set_btn = QPushButton("新建")
+        self.new_set_btn.setToolTip("新建一个空的规则集（规则集N）")
+        self.new_set_btn.clicked.connect(self._new_ruleset)
+        setrow.addWidget(self.new_set_btn)
+        self.rename_set_btn = QPushButton("重命名")
+        self.rename_set_btn.setToolTip("重命名当前规则集")
+        self.rename_set_btn.clicked.connect(self._rename_ruleset)
+        setrow.addWidget(self.rename_set_btn)
+        self.delete_set_btn = QPushButton("删除")
+        self.delete_set_btn.setToolTip("删除当前规则集（至少保留一个）")
+        self.delete_set_btn.clicked.connect(self._delete_ruleset)
+        setrow.addWidget(self.delete_set_btn)
+        self.ignore_case_chk = QCheckBox("忽略大小写")
+        self.ignore_case_chk.setChecked(True)
+        self.ignore_case_chk.setToolTip("对文本/正则匹配统一生效；正则内也可用 (?-i) 单独控制")
+        self.ignore_case_chk.toggled.connect(self._on_rules_edited)
+        setrow.addWidget(self.ignore_case_chk)
+        setrow.addStretch(1)
+        self.rules_saved_label = QLabel("")
+        self.rules_saved_label.setStyleSheet("color:#8a7b56;")
+        setrow.addWidget(self.rules_saved_label)
+        rl.addLayout(setrow)
+
+        rulebar = QHBoxLayout()
+        rulebar.setSpacing(6)
+        self.add_rule_btn = QPushButton("＋ 添加规则")
+        self.add_rule_btn.setToolTip("在列表末尾添加一行：查找文本 → 替换为（替换为空 = 删除）")
+        self.add_rule_btn.clicked.connect(self._add_rule_row)
+        rulebar.addWidget(self.add_rule_btn)
+        self.del_rule_btn = QPushButton("－ 删除选中规则")
+        self.del_rule_btn.setToolTip("删除表中选中的规则行")
+        self.del_rule_btn.clicked.connect(self._delete_rule_rows)
+        rulebar.addWidget(self.del_rule_btn)
+        rulebar.addWidget(hint("「文本」按字面查找替换；「正则」支持 Python 正则与 \\1 反向引用；替换为留空即删除。可混合使用。"))
+        rulebar.addStretch(1)
+        rl.addLayout(rulebar)
+
+        self.rules_table = QTableWidget(0, 3)
+        self.rules_table.setHorizontalHeaderLabels(["查找（文本或正则）", "替换为（留空 = 删除）", "方式"])
+        self.rules_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.rules_table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
+        self.rules_table.setEditTriggers(
+            QTableWidget.EditTrigger.DoubleClicked
+            | QTableWidget.EditTrigger.EditKeyPressed
+            | QTableWidget.EditTrigger.AnyKeyPressed
+        )
+        self.rules_table.setAlternatingRowColors(True)
+        self.rules_table.setWordWrap(False)
+        self.rules_table.verticalHeader().setVisible(False)
+        self.rules_table.horizontalHeader().setStretchLastSection(True)
+        self.rules_table.setColumnWidth(0, 300)
+        self.rules_table.setColumnWidth(1, 300)
+        self.rules_table.setColumnWidth(2, 90)
+        self.rules_table.setMinimumHeight(120)
+        self.rules_table.setMaximumHeight(190)
+        self.rules_table.itemChanged.connect(self._on_rules_edited)
+        rl.addWidget(self.rules_table)
         rl.addWidget(hint(PRESET_NOTE))
+
+        self._reload_rulesets_ui()
         layout.addWidget(rules)
 
         self.summary = QLabel("尚未生成预览")
@@ -147,6 +228,8 @@ class SimpleRenamePage(QWidget):
             "renumber": self.renumber_chk.isChecked() and self.mode_combo.currentData() == "files",
             "start": self.start_spin.value(),
             "width": self.width_spin.value(),
+            "replace_rules": self._current_rules_from_table(),
+            "ignore_case": self.ignore_case_chk.isChecked(),
         }
 
     def _update_controls(self) -> None:
@@ -170,6 +253,172 @@ class SimpleRenamePage(QWidget):
         if self._loaded:
             self._debounce.start()
 
+    # ------------------------------------------------------------- rule sets
+    def _make_mode_combo(self, regex: bool) -> QComboBox:
+        cb = QComboBox()
+        cb.addItem("文本", "literal")
+        cb.addItem("正则", "regex")
+        idx = cb.findData("regex" if regex else "literal")
+        cb.setCurrentIndex(idx if idx >= 0 else 0)
+        cb.currentIndexChanged.connect(lambda _=0: self._on_rules_edited())
+        return cb
+
+    def _current_rules_from_table(self) -> list[ReplaceRule]:
+        rules: list[ReplaceRule] = []
+        for r in range(self.rules_table.rowCount()):
+            p_item = self.rules_table.item(r, 0)
+            rep_item = self.rules_table.item(r, 1)
+            combo = self.rules_table.cellWidget(r, 2)
+            regex = isinstance(combo, QComboBox) and combo.currentData() == "regex"
+            rules.append(ReplaceRule(
+                p_item.text() if p_item else "",
+                rep_item.text() if rep_item else "",
+                regex,
+            ))
+        return rules
+
+    def _reload_rulesets_ui(self) -> None:
+        self._rules_loading = True
+        try:
+            self.ruleset_combo.blockSignals(True)
+            self.ruleset_combo.clear()
+            for name in self.rule_store.names():
+                self.ruleset_combo.addItem(name, name)
+            active = self.rule_store.active_name
+            idx = self.ruleset_combo.findData(active)
+            self.ruleset_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.ruleset_combo.blockSignals(False)
+            self._current_ruleset = active
+            rs = self.rule_store.active()
+            self._load_rules_table(rs)
+        finally:
+            self._rules_loading = False
+
+    def _load_rules_table(self, rs) -> None:
+        self._rules_loading = True
+        try:
+            self.rules_table.blockSignals(True)
+            self.rules_table.setRowCount(len(rs.rules))
+            for i, rule in enumerate(rs.rules):
+                self.rules_table.setItem(i, 0, QTableWidgetItem(rule.pattern))
+                self.rules_table.setItem(i, 1, QTableWidgetItem(rule.replacement))
+                self.rules_table.setCellWidget(i, 2, self._make_mode_combo(rule.regex))
+            self.rules_table.blockSignals(False)
+            self.ignore_case_chk.blockSignals(True)
+            self.ignore_case_chk.setChecked(rs.ignore_case)
+            self.ignore_case_chk.blockSignals(False)
+            self.rules_saved_label.setText("")
+        finally:
+            self._rules_loading = False
+
+    def _on_rules_edited(self, *_args) -> None:
+        if self._rules_loading:
+            return
+        self.rules_saved_label.setText("未保存…")
+        self._rules_save_timer.start()
+        if self._loaded and self.replace_chk.isChecked():
+            self._debounce.start()
+
+    def _save_ruleset(self, trigger_preview: bool = False) -> None:
+        if self._rules_loading:
+            return
+        name = self._current_ruleset
+        rules = [r for r in self._current_rules_from_table() if r.pattern]
+        self.rule_store.update_rules(name, rules, self.ignore_case_chk.isChecked())
+        self.rule_store.set_active(name)
+        try:
+            self.rule_store.save()
+            self.rules_saved_label.setText("已保存 " + time.strftime("%H:%M:%S"))
+        except Exception as exc:  # noqa: BLE001
+            self.rules_saved_label.setText("保存失败")
+            self.status.setText(f"规则集保存失败：{exc}")
+        if trigger_preview and self._loaded:
+            self.refresh_preview()
+
+    def _on_ruleset_selected(self, index: int) -> None:
+        if self._rules_loading:
+            return
+        name = self.ruleset_combo.itemData(index)
+        if not name or name == self._current_ruleset:
+            return
+        self._rules_save_timer.stop()
+        self._save_ruleset(False)
+        self.rule_store.set_active(name)
+        self._current_ruleset = name
+        try:
+            self.rule_store.save()
+        except Exception:  # noqa: BLE001
+            pass
+        self._load_rules_table(self.rule_store.get(name))
+        if self._loaded:
+            self.refresh_preview()
+
+    def _new_ruleset(self) -> None:
+        self._rules_save_timer.stop()
+        self._save_ruleset(False)
+        rs = self.rule_store.add()
+        self.rule_store.save()
+        self._reload_rulesets_ui()
+        self._add_rule_row()
+        self.status.setText(f"已新建 {rs.name}，请在下方添加查找/替换规则（自动保存到应用数据目录）。")
+        self._update_controls()
+
+    def _rename_ruleset(self) -> None:
+        self._rules_save_timer.stop()
+        self._save_ruleset(False)
+        old = self._current_ruleset
+        new, ok = QInputDialog.getText(self, "重命名规则集", "新名称：", text=old)
+        if not ok or not new.strip() or new.strip() == old:
+            return
+        try:
+            self.rule_store.rename(old, new.strip())
+        except ValueError as exc:
+            QMessageBox.warning(self, "重命名规则集", str(exc))
+            return
+        self.rule_store.save()
+        self._reload_rulesets_ui()
+        if self._loaded:
+            self.refresh_preview()
+
+    def _delete_ruleset(self) -> None:
+        if len(self.rule_store.names()) <= 1:
+            QMessageBox.information(self, "删除规则集", "至少保留一个规则集。")
+            return
+        name = self._current_ruleset
+        if QMessageBox.question(
+            self, "删除规则集", f"删除规则集「{name}」？此操作不可撤销。"
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self._rules_save_timer.stop()
+        self.rule_store.delete(name)
+        self.rule_store.save()
+        self._reload_rulesets_ui()
+        self.status.setText(f"已删除规则集 {name}")
+        if self._loaded:
+            self.refresh_preview()
+
+    def _add_rule_row(self) -> None:
+        row = self.rules_table.rowCount()
+        self.rules_table.blockSignals(True)
+        self.rules_table.insertRow(row)
+        self.rules_table.setItem(row, 0, QTableWidgetItem(""))
+        self.rules_table.setItem(row, 1, QTableWidgetItem(""))
+        self.rules_table.setCellWidget(row, 2, self._make_mode_combo(False))
+        self.rules_table.blockSignals(False)
+        self.rules_table.setCurrentCell(row, 0)
+        self._on_rules_edited()
+
+    def _delete_rule_rows(self) -> None:
+        rows = sorted({i.row() for i in self.rules_table.selectionModel().selectedRows()}, reverse=True)
+        if not rows:
+            QMessageBox.information(self, "删除规则", "请先在规则表中选中要删除的行。")
+            return
+        self.rules_table.blockSignals(True)
+        for r in rows:
+            self.rules_table.removeRow(r)
+        self.rules_table.blockSignals(False)
+        self._on_rules_edited()
+
     # ---------------------------------------------------------------- preview
     def refresh_preview(self) -> None:
         self._debounce.stop()
@@ -180,6 +429,16 @@ class SimpleRenamePage(QWidget):
         generation = self._generation
         work = self.cfg.path("archive_processing.work_dir")
         opts = self._options()
+        if opts["replace"]:
+            try:
+                validate_rules(opts["replace_rules"])
+            except RuleError as exc:
+                self.plan = None
+                self.table.setRowCount(0)
+                self.summary.setText("规则有误，未生成预览")
+                self.status.setText(str(exc))
+                self.apply_btn.setEnabled(False)
+                return
         self.status.setText("正在分析待处理文件…")
         self.apply_btn.setEnabled(False)
 
@@ -248,10 +507,19 @@ class SimpleRenamePage(QWidget):
         if not self.plan.changed:
             QMessageBox.information(self, "简单重命名", "没有需要改名的对象。")
             return
+        self._rules_save_timer.stop()
+        self._save_ruleset(False)
         opts = self._options()
+        if opts["replace"]:
+            try:
+                validate_rules(opts["replace_rules"])
+            except RuleError as exc:
+                QMessageBox.warning(self, "规则有误", str(exc))
+                return
         if QMessageBox.question(
             self, "确认重命名",
             f"将重命名 {self.plan.changed} 个对象（共 {self.plan.total} 个）。\n"
+            f"规则集：{self._current_ruleset}\n"
             f"{PRESET_NOTE}\n\n继续？",
         ) != QMessageBox.StandardButton.Yes:
             return
@@ -328,5 +596,10 @@ class SimpleRenamePage(QWidget):
 
     def shutdown(self) -> None:
         self._debounce.stop()
+        self._rules_save_timer.stop()
+        try:
+            self._save_ruleset(False)
+        except Exception:  # noqa: BLE001
+            pass
         self.pool.clear()
         self.pool.waitForDone(800)

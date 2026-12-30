@@ -22,6 +22,7 @@ from pathlib import Path
 
 from .archive_ops import list_folders
 from .naming import safe_name
+from .rename_rules import DEFAULT_RULES, ReplaceRule
 
 PRESET_NOTE = "规则来源：Advanced Renamer「常用.aren」：removepattern → listreplace → newname 000<Inc NrDir:1>"
 
@@ -36,12 +37,70 @@ REMOVE_PATTERN = re.compile(
 )
 _EVENT_RE = re.compile(r"^\s*\(C\d{2,3}\)\s*", re.I)
 _FIRST_BRACKET_RE = re.compile(r"^\s*(\[[^\]]*\])(.*)$", re.S)
-_LIST_REPLACE: list[tuple[str, str]] = [
-    ("[Colorized]", " 全彩"),
-    ("[無修正]", " 无修"),
-    ("[Uncensored]", ""),
-    ("[AI]", ""),
-]
+class RuleError(ValueError):
+    pass
+
+
+def validate_rules(rules: list[ReplaceRule]) -> None:
+    """Raise RuleError for invalid regex patterns (empty rows are skipped)."""
+    for i, rule in enumerate(rules or []):
+        if not rule.pattern:
+            continue
+        if rule.regex:
+            try:
+                re.compile(rule.pattern)
+            except re.error as exc:
+                raise RuleError(f"第 {i + 1} 条规则正则无效：{exc}") from exc
+
+
+def apply_replacements(text: str, rules: list[ReplaceRule] | None = None,
+                       ignore_case: bool = True) -> str:
+    """Apply literal / regex replacement rules in order.
+
+    A literal rule replaces exact text (case-insensitive when ignore_case);
+    a regex rule uses Python re syntax and may use backreferences in the
+    replacement.  An empty replacement deletes the matched text.
+    """
+    name = text
+    flags = re.I if ignore_case else 0
+    for i, rule in enumerate(rules if rules is not None else DEFAULT_RULES):
+        pattern = rule.pattern
+        if not pattern:
+            continue
+        try:
+            if rule.regex:
+                name = re.sub(pattern, rule.replacement, name, flags=flags)
+            else:
+                name = re.sub(
+                    re.escape(pattern),
+                    lambda _m, rep=rule.replacement: rep,
+                    name,
+                    flags=flags,
+                )
+        except re.error as exc:
+            raise RuleError(f"第 {i + 1} 条规则无效：{exc}") from exc
+    return name
+
+
+def replace_markers(stem: str, rules: list[ReplaceRule] | None = None,
+                    ignore_case: bool = True) -> str:
+    """Apply replacement rules (default: the 常用.aren listreplace set)."""
+    return apply_replacements(stem, rules if rules is not None else DEFAULT_RULES, ignore_case)
+
+
+def apply_name_rules(stem: str, clean: bool = True, replace: bool = True,
+                     replace_rules: list[ReplaceRule] | None = None,
+                     ignore_case: bool = True) -> str:
+    """Apply clean/replace to a name stem; never return an empty name."""
+    name = stem
+    if clean:
+        name = clean_markers(name)
+    if replace:
+        name = apply_replacements(name, replace_rules, ignore_case)
+    name = re.sub(r"\s+", " ", name).strip(" .")
+    if not name:
+        return stem
+    return safe_name(name, max_len=180)
 
 
 def _safe_sub(pattern: re.Pattern, text: str) -> str:
@@ -65,27 +124,6 @@ def clean_markers(stem: str) -> str:
         head, tail = "", name
     tail = _safe_sub(REMOVE_PATTERN, tail)
     return (head + tail).strip()
-
-
-def replace_markers(stem: str) -> str:
-    """Apply listreplace (case-insensitive literal replacements)."""
-    name = stem
-    for old, new in _LIST_REPLACE:
-        name = re.sub(re.escape(old), lambda _m, n=new: n, name, flags=re.I)
-    return name
-
-
-def apply_name_rules(stem: str, clean: bool = True, replace: bool = True) -> str:
-    """Apply clean/replace to a name stem; never return an empty name."""
-    name = stem
-    if clean:
-        name = clean_markers(name)
-    if replace:
-        name = replace_markers(name)
-    name = re.sub(r"\s+", " ", name).strip(" .")
-    if not name:
-        return stem
-    return safe_name(name, max_len=180)
 
 
 def renumber_stem(number: int, width: int = 3) -> str:
@@ -148,17 +186,22 @@ def build_plan(
     renumber: bool = True,
     start: int = 1,
     width: int = 3,
+    replace_rules: list[ReplaceRule] | None = None,
+    ignore_case: bool = True,
 ) -> RenamePlan:
     """Build a rename plan for pending folders (files inside or folder names)."""
     work = Path(work_dir)
     plan = RenamePlan()
     if not work.is_dir():
         return plan
+    if replace and replace_rules is not None:
+        validate_rules(replace_rules)
     folders = [f for f in list_folders(work) if not f.name.startswith(".")]
 
     if mode == "folders":
         for folder in folders:
-            new_stem = apply_name_rules(folder.name, clean=clean, replace=replace)
+            new_stem = apply_name_rules(folder.name, clean=clean, replace=replace,
+                                        replace_rules=replace_rules, ignore_case=ignore_case)
             # Folder names keep dots as part of the name (e.g. "Title.v2").
             target = folder.with_name(new_stem) if new_stem != folder.name else folder
             status = "UNCHANGED" if target == folder else "RENAME"
@@ -176,7 +219,8 @@ def build_plan(
                     counters[parent] = n + 1
                     new_stem = renumber_stem(n, width)
                 else:
-                    new_stem = apply_name_rules(image.stem, clean=clean, replace=replace)
+                    new_stem = apply_name_rules(image.stem, clean=clean, replace=replace,
+                                                replace_rules=replace_rules, ignore_case=ignore_case)
                 target = image.with_name(new_stem + image.suffix)
                 if str(target) == str(image):
                     status = "UNCHANGED"
@@ -249,9 +293,12 @@ def apply_rules(
     renumber: bool = True,
     start: int = 1,
     width: int = 3,
+    replace_rules: list[ReplaceRule] | None = None,
+    ignore_case: bool = True,
 ) -> tuple[RenamePlan, int, list[str]]:
     """Recompute the plan against the current filesystem and apply it."""
-    plan = build_plan(work_dir, mode, clean, replace, renumber, start, width)
+    plan = build_plan(work_dir, mode, clean, replace, renumber, start, width,
+                      replace_rules=replace_rules, ignore_case=ignore_case)
     if plan.conflicts:
         errs = [f"{p.location}/{p.source.name}: {p.note}" for p in plan.conflict_pairs]
         return plan, 0, errs

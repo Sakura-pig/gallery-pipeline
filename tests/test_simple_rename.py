@@ -159,6 +159,50 @@ class SimpleRenamePageTests(unittest.TestCase):
             page.shutdown()
             page.close()
 
+    def test_ruleset_add_edit_persist_and_switch(self):
+        from eh_pipeline.config import Config
+        from eh_pipeline.gui.simple_rename_page import SimpleRenamePage
+        from eh_pipeline.organizer.rename_rules import RenameRuleStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "pending"
+            make(work / "Book", ["x.png"])
+            cfg = Config({
+                "app": {"data_dir": str(root / "data")},
+                "archive_processing": {"work_dir": str(work), "output_dir": str(root / "out")},
+            }, root)
+            page = SimpleRenamePage(cfg)
+            self.assertEqual(page.ruleset_combo.count(), 1)
+            self.assertEqual(page.rules_table.rowCount(), 4)  # default 常用 rules
+            # new rule set with one mixed rule
+            page._new_ruleset()
+            self.assertEqual(page.ruleset_combo.count(), 2)
+            self.assertEqual(page.rules_table.rowCount(), 1)
+            page.renumber_chk.setChecked(False)
+            page.rules_table.item(0, 0).setText("x")
+            page.rules_table.item(0, 1).setText("renamed")
+            page._rules_save_timer.stop()
+            page._save_ruleset(False)
+            stored = RenameRuleStore(cfg.path("app.data_dir") / "rename_rulesets.json")
+            self.assertEqual(stored.names(), ["规则集1", "规则集2"])
+            self.assertEqual(stored.active_name, "规则集2")
+            self.assertEqual(stored.active().rules[0].pattern, "x")
+            self.assertEqual(stored.active().rules[0].replacement, "renamed")
+            self.assertFalse(stored.active().rules[0].regex)
+            page.refresh_preview()
+            self.assertTrue(self._wait(
+                lambda: page.plan is not None and page.plan.changed == 1
+                and page.plan.pairs[0].target.name == "renamed.png"
+            ))
+            # switch back to rule set 1 -> default [Colorized] etc., no "x" rule
+            idx = page.ruleset_combo.findData("规则集1")
+            page.ruleset_combo.setCurrentIndex(idx)
+            self.assertEqual(page.rules_table.rowCount(), 4)
+            self.assertEqual(page.rules_table.item(0, 0).text(), "[Colorized]")
+            page.shutdown()
+            page.close()
+
 
 if __name__ == "__main__":
     unittest.main()
