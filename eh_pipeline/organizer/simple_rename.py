@@ -24,7 +24,7 @@ from .archive_ops import list_folders
 from .naming import safe_name
 from .rename_rules import DEFAULT_RULES, ReplaceRule
 
-PRESET_NOTE = "规则来源：Advanced Renamer「常用.aren」：removepattern → listreplace → newname 000<Inc NrDir:1>"
+PRESET_NOTE = "规则来源：Advanced Renamer「常用.aren」的 removepattern + listreplace；图片顺序编号对应 000<Inc NrDir:1>（按目录计数）"
 
 # Exact removepattern regex from 常用.aren (applyto=name, case-insensitive).
 REMOVE_PATTERN = re.compile(
@@ -188,14 +188,38 @@ def build_plan(
     width: int = 3,
     replace_rules: list[ReplaceRule] | None = None,
     ignore_case: bool = True,
+    input_dir: str | Path | None = None,
 ) -> RenamePlan:
-    """Build a rename plan for pending folders (files inside or folder names)."""
+    """Build a rename plan.
+
+    mode:
+      - ``images``/``files``: images inside pending folders; optional per-directory
+        sequential renumbering (0001, 0002, ...) and/or clean/replace on stems;
+      - ``folders``: names of pending folders (clean/replace only);
+      - ``archives``: archive file names in the download area (clean/replace only).
+    """
     work = Path(work_dir)
     plan = RenamePlan()
-    if not work.is_dir():
-        return plan
     if replace and replace_rules is not None:
         validate_rules(replace_rules)
+
+    if mode == "archives":
+        root = Path(input_dir) if input_dir else work
+        if root.is_dir():
+            from .archive_ops import list_packages
+
+            for archive in list_packages(root):
+                new_stem = apply_name_rules(archive.stem, clean=clean, replace=replace,
+                                            replace_rules=replace_rules, ignore_case=ignore_case)
+                target = archive.with_name(new_stem + archive.suffix)
+                status = "UNCHANGED" if str(target) == str(archive) else "RENAME"
+                plan.pairs.append(RenamePair(archive, target, "下载区", "", status))
+        plan.total = len(plan.pairs)
+        _validate_plan(plan)
+        return plan
+
+    if not work.is_dir():
+        return plan
     folders = [f for f in list_folders(work) if not f.name.startswith(".")]
 
     if mode == "folders":
@@ -295,10 +319,12 @@ def apply_rules(
     width: int = 3,
     replace_rules: list[ReplaceRule] | None = None,
     ignore_case: bool = True,
+    input_dir: str | Path | None = None,
 ) -> tuple[RenamePlan, int, list[str]]:
     """Recompute the plan against the current filesystem and apply it."""
     plan = build_plan(work_dir, mode, clean, replace, renumber, start, width,
-                      replace_rules=replace_rules, ignore_case=ignore_case)
+                      replace_rules=replace_rules, ignore_case=ignore_case,
+                      input_dir=input_dir)
     if plan.conflicts:
         errs = [f"{p.location}/{p.source.name}: {p.note}" for p in plan.conflict_pairs]
         return plan, 0, errs

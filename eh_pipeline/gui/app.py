@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import Config
-from .archive_page import ArchivePage
 from .datepicker import DatePicker
 from .extract_pack_page import ExtractPackPage
 from .front_tail_page import FrontTailPage
@@ -47,10 +46,9 @@ TAB_STEPS = [
     ("① 画廊", "搜索画廊、按标签/分类/时间过滤，收集种子或加入下载"),
     ("② 下载", "qBittorrent 任务队列：同步进度、批量加入、挂起迅雷"),
     ("③ 无种待办", "没有种子的画廊：打开归档页（GP）或 gallery-dl 采集"),
-    ("④ 包名处理", "扫描压缩包 → 人工审核包名 → 重命名/解压"),
+    ("④ 重命名", "下载区压缩包名 / 待处理文件夹名：清理+替换/删除标记；待处理图片：仅顺序编号 0001…；先预览再应用，可撤销"),
     ("⑤ 解压/打包", "下载目录解压到待处理；人工整理后打包到归档"),
     ("⑥ 首尾图片", "以大缩略图查看待处理文件夹的首尾图片：移出不需要的页面或恢复已移出图片"),
-    ("⑦ 简单重命名", "按 常用.aren 规则清理标记/替换标记/重新编号：先预览，再应用，可撤销"),
 ]
 
 JOB_STATE_COLORS = {
@@ -156,14 +154,12 @@ class MainWindow(QMainWindow):
         self._build_search()
         self._build_downloads()
         self._build_manual()
-        self.archive_page = ArchivePage(cfg, self)
-        self.tabs.addTab(self.archive_page, TAB_STEPS[3][0])
+        self.simple_rename_page = SimpleRenamePage(cfg, self)
+        self.tabs.addTab(self.simple_rename_page, TAB_STEPS[3][0])
         self.extract_pack_page = ExtractPackPage(cfg, self)
         self.tabs.addTab(self.extract_pack_page, TAB_STEPS[4][0])
         self.front_tail_page = FrontTailPage(cfg, self)
         self.tabs.addTab(self.front_tail_page, TAB_STEPS[5][0])
-        self.simple_rename_page = SimpleRenamePage(cfg, self)
-        self.tabs.addTab(self.simple_rename_page, TAB_STEPS[6][0])
         self.tabs.currentChanged.connect(self._on_tab_changed)
         for i, (_, tip) in enumerate(TAB_STEPS):
             self.tabs.setTabToolTip(i, tip)
@@ -200,7 +196,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(14, 8, 14, 8)
         title = QLabel("E-Hentai Pipeline")
         title.setStyleSheet("font-size:19px; font-weight:700; color:#5a4a2f;")
-        sub = QLabel("搜索 → 下载 → 无种待办 → 包名处理 → 解压/打包")
+        sub = QLabel("搜索 → 下载 → 无种待办 → 重命名 → 解压/打包 → 首尾图片")
         sub.setStyleSheet("color:#8a7b56;")
         layout.addWidget(title)
         layout.addWidget(sub)
@@ -615,7 +611,6 @@ class MainWindow(QMainWindow):
             self.thumbs.refresh_http()
             self.refresh_jobs()
             self.refresh_manual()
-            self.archive_page.refresh_paths()
             self.extract_pack_page.refresh_paths()
             self.extract_pack_page.refresh()
             self.front_tail_page.refresh()

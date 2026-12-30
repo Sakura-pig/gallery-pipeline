@@ -57,18 +57,19 @@ class SimpleRenamePage(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
         layout.addWidget(page_banner(
-            "简单重命名",
-            "用 Advanced Renamer「常用.aren」的三条规则处理待处理区：清理标记 → 替换标记 → 按目录重新编号。"
-            "先预览再应用；冲突时拒绝执行，不覆盖已有文件；支持撤销上一次操作。",
+            "重命名",
+            "统一下载区压缩包名 / 待处理文件夹名 / 待处理图片：名称用 ① 清理标记 + ② 替换/删除规则集；"
+            "图片只需顺序编号 0001、0002、0003…… 先预览再应用；冲突拒绝执行、不覆盖；支持撤销上一次操作。",
         ))
 
         opts = QHBoxLayout()
         opts.setSpacing(6)
-        opts.addWidget(QLabel("对象"))
+        opts.addWidget(QLabel("处理对象"))
         self.mode_combo = QComboBox()
-        self.mode_combo.addItem("待处理文件夹内的图片", "files")
+        self.mode_combo.addItem("下载区压缩包名（.zip/.7z/.rar/.cbz/.cbr）", "archives")
         self.mode_combo.addItem("待处理文件夹名", "folders")
-        self.mode_combo.setToolTip("图片模式处理每个待处理文件夹内的图片；文件夹模式只重命名文件夹本身")
+        self.mode_combo.addItem("待处理文件夹内图片（仅顺序编号 0001…）", "images")
+        self.mode_combo.setToolTip("压缩包名/文件夹名：清理+替换标记；图片：仅按目录顺序编号")
         opts.addWidget(self.mode_combo)
         self.preview_btn = QPushButton("刷新预览")
         self.preview_btn.setToolTip("重新扫描待处理目录并生成改名预览")
@@ -86,27 +87,32 @@ class SimpleRenamePage(QWidget):
         opts.addStretch(1)
         layout.addLayout(opts)
 
-        rules = QGroupBox("规则（常用.aren 顺序）")
+        rules = QGroupBox("规则")
         rl = QVBoxLayout(rules)
         rl.setSpacing(4)
-        row = QHBoxLayout()
-        row.setSpacing(14)
+        # ---- name modes (archives / folders): clean + editable replacement ruleset
+        self.name_row_widget = QWidget()
+        name_row = QHBoxLayout(self.name_row_widget)
+        name_row.setContentsMargins(0, 0, 0, 0)
+        name_row.setSpacing(14)
         self.clean_chk = QCheckBox("① 清理标记（removepattern）")
         self.clean_chk.setChecked(True)
         self.clean_chk.setToolTip("移除 (C99)、杂志括号、[汉化]/[DL版]/[Digital] 等标记；首个 [社团/画师] 括号受保护")
         self.replace_chk = QCheckBox("② 替换 / 删除（当前规则集）")
         self.replace_chk.setChecked(True)
         self.replace_chk.setToolTip("按下表中的规则依次替换/删除文本；规则集可新建、切换、编辑并保存在应用内")
-        self.renumber_chk = QCheckBox("③ 重新编号（newname）")
-        self.renumber_chk.setChecked(True)
-        self.renumber_chk.setToolTip("对应 000<Inc NrDir:1>：每个目录各自从起始号连续编号；会覆盖前两步的名称结果")
-        row.addWidget(self.clean_chk)
-        row.addWidget(self.replace_chk)
-        row.addWidget(self.renumber_chk)
-        row.addStretch(1)
-        rl.addLayout(row)
-        numrow = QHBoxLayout()
-        numrow.addWidget(QLabel("起始编号"))
+        name_row.addWidget(self.clean_chk)
+        name_row.addWidget(self.replace_chk)
+        name_row.addStretch(1)
+        rl.addWidget(self.name_row_widget)
+
+        # ---- image mode: sequential numbering only (0001, 0002, 0003 ...)
+        self.number_row_widget = QWidget()
+        numrow = QHBoxLayout(self.number_row_widget)
+        numrow.setContentsMargins(0, 0, 0, 0)
+        numrow.setSpacing(6)
+        numrow.addWidget(QLabel("顺序编号"))
+        numrow.addWidget(QLabel("起始"))
         self.start_spin = QSpinBox()
         self.start_spin.setRange(0, 9999)
         self.start_spin.setValue(1)
@@ -114,11 +120,11 @@ class SimpleRenamePage(QWidget):
         numrow.addWidget(QLabel("位数"))
         self.width_spin = QSpinBox()
         self.width_spin.setRange(1, 6)
-        self.width_spin.setValue(3)
+        self.width_spin.setValue(4)
         numrow.addWidget(self.width_spin)
-        numrow.addWidget(hint("重新编号会覆盖前两步（与常用.aren 一致）：001.ext、002.ext… 每个子目录分别计数"))
+        numrow.addWidget(hint("图片模式只做顺序编号：0001、0002、0003…… 每个子目录分别从起始号计数；不清理/替换名称"))
         numrow.addStretch(1)
-        rl.addLayout(numrow)
+        rl.addWidget(self.number_row_widget)
 
         # Ruleset editor is shown only while ② 替换 / 删除 is checked, and can be
         # collapsed with its header button to give the preview table more room.
@@ -238,38 +244,53 @@ class SimpleRenamePage(QWidget):
         self.clean_chk.toggled.connect(self._on_options_changed)
         self.replace_chk.toggled.connect(self._on_options_changed)
         self.replace_chk.toggled.connect(self._on_replace_toggled)
-        self.renumber_chk.toggled.connect(self._on_options_changed)
         self.start_spin.valueChanged.connect(self._on_options_changed)
         self.width_spin.valueChanged.connect(self._on_options_changed)
         self._update_controls()
 
     # ---------------------------------------------------------------- options
+    def _is_images_mode(self) -> bool:
+        return self.mode_combo.currentData() in ("images", "files")
+
     def _options(self) -> dict:
+        mode = self.mode_combo.currentData()
+        if mode in ("images", "files"):
+            # Images: sequential numbering only (0001, 0002, 0003 ...).
+            clean, replace, renumber = False, False, True
+            rules: list[ReplaceRule] = []
+        else:
+            clean = self.clean_chk.isChecked()
+            replace = self.replace_chk.isChecked()
+            renumber = False
+            rules = self._current_rules_from_table()
         return {
-            "mode": self.mode_combo.currentData(),
-            "clean": self.clean_chk.isChecked(),
-            "replace": self.replace_chk.isChecked(),
-            "renumber": self.renumber_chk.isChecked() and self.mode_combo.currentData() == "files",
+            "mode": mode,
+            "clean": clean,
+            "replace": replace,
+            "renumber": renumber,
             "start": self.start_spin.value(),
             "width": self.width_spin.value(),
-            "replace_rules": self._current_rules_from_table(),
+            "replace_rules": rules,
             "ignore_case": self.ignore_case_chk.isChecked(),
         }
 
     def _update_controls(self) -> None:
+        is_images = self._is_images_mode()
+        if hasattr(self, "rules_panel"):
+            self.rules_panel.setVisible(False)  # updated by _update_rules_visibility
+        if hasattr(self, "name_row_widget"):
+            self.name_row_widget.setVisible(not is_images)
+        if hasattr(self, "number_row_widget"):
+            self.number_row_widget.setVisible(is_images)
         if hasattr(self, "rules_panel"):
             self._update_rules_visibility()
-        is_files = self.mode_combo.currentData() == "files"
-        self.renumber_chk.setEnabled(is_files)
-        renumber_on = is_files and self.renumber_chk.isChecked()
-        self.start_spin.setEnabled(renumber_on)
-        self.width_spin.setEnabled(renumber_on)
         busy = self._busy
         self.preview_btn.setEnabled(not busy)
         self.mode_combo.setEnabled(not busy)
-        self.clean_chk.setEnabled(not busy)
-        self.replace_chk.setEnabled(not busy)
-        self.renumber_chk.setEnabled(not busy and is_files)
+        self.clean_chk.setEnabled(not busy and not is_images)
+        self.replace_chk.setEnabled(not busy and not is_images)
+        self.start_spin.setEnabled(not busy and is_images)
+        self.width_spin.setEnabled(not busy and is_images)
         self.undo_btn.setEnabled(not busy and bool(self._undo_stack))
         has_changes = bool(self.plan and self.plan.changed > 0 and self.plan.conflicts == 0)
         self.apply_btn.setEnabled(not busy and has_changes)
@@ -292,7 +313,7 @@ class SimpleRenamePage(QWidget):
         )
 
     def _update_rules_visibility(self) -> None:
-        checked = self.replace_chk.isChecked()
+        checked = (not self._is_images_mode()) and self.replace_chk.isChecked()
         self.rules_panel.setVisible(checked)
         if checked:
             self._set_rules_expanded(self.rules_toggle_btn.isChecked())
@@ -479,6 +500,7 @@ class SimpleRenamePage(QWidget):
         self._generation += 1
         generation = self._generation
         work = self.cfg.path("archive_processing.work_dir")
+        input_dir = self.cfg.path("archive_processing.input_dir")
         opts = self._options()
         if opts["replace"]:
             try:
@@ -490,10 +512,10 @@ class SimpleRenamePage(QWidget):
                 self.status.setText(str(exc))
                 self.apply_btn.setEnabled(False)
                 return
-        self.status.setText("正在分析待处理文件…")
+        self.status.setText("正在分析…")
         self.apply_btn.setEnabled(False)
 
-        worker = Worker(build_plan, work, **opts)
+        worker = Worker(build_plan, work, input_dir=input_dir, **opts)
         self._workers.add(worker)
 
         def done(plan, w=worker, g=generation):
@@ -567,18 +589,21 @@ class SimpleRenamePage(QWidget):
             except RuleError as exc:
                 QMessageBox.warning(self, "规则有误", str(exc))
                 return
-        if QMessageBox.question(
-            self, "确认重命名",
-            f"将重命名 {self.plan.changed} 个对象（共 {self.plan.total} 个）。\n"
-            f"规则集：{self._current_ruleset}\n"
-            f"{PRESET_NOTE}\n\n继续？",
-        ) != QMessageBox.StandardButton.Yes:
+        if self._is_images_mode():
+            detail = (f"将把 {self.plan.changed} 张图片顺序编号（每目录从 {opts['start']} 开始，"
+                      f"{opts['width']} 位）：0001、0002……\n继续？")
+        else:
+            target_label = "下载区压缩包名" if opts["mode"] == "archives" else "待处理文件夹名"
+            detail = (f"将重命名 {self.plan.changed} 个对象（共 {self.plan.total} 个）——{target_label}。\n"
+                      f"规则集：{self._current_ruleset}\n{PRESET_NOTE}\n继续？")
+        if QMessageBox.question(self, "确认重命名", detail) != QMessageBox.StandardButton.Yes:
             return
         self._busy = True
         self._update_controls()
         self.status.setText("正在重命名…")
         work = self.cfg.path("archive_processing.work_dir")
-        worker = Worker(apply_rules, work, **opts)
+        input_dir = self.cfg.path("archive_processing.input_dir")
+        worker = Worker(apply_rules, work, input_dir=input_dir, **opts)
         self._workers.add(worker)
 
         def done(result, w=worker):

@@ -109,6 +109,32 @@ class SimpleRenameRuleTests(unittest.TestCase):
             self.assertEqual(plan.pairs[0].target.name, "[Circle] Title")
             self.assertEqual(plan.changed, 1)
 
+    def test_archives_mode_clean_and_replace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inbox = root / "inbox"
+            work = root / "pending"
+            inbox.mkdir(parents=True)
+            work.mkdir(parents=True)
+            (inbox / "(C99) [Circle (Artist)] Title [Chinese].zip").write_bytes(b"x")
+            (inbox / "[Circle] Title [Colorized].7z").write_bytes(b"y")
+            (inbox / "keep.txt").write_text("x", encoding="utf-8")
+            plan = build_plan(work, mode="archives", input_dir=inbox)
+            targets = {p.source.name: p.target.name for p in plan.pairs}
+            self.assertEqual(targets["(C99) [Circle (Artist)] Title [Chinese].zip"],
+                             "[Circle (Artist)] Title.zip")
+            self.assertEqual(targets["[Circle] Title [Colorized].7z"],
+                             "[Circle] Title 全彩.7z")
+            self.assertNotIn("keep.txt", targets)
+            self.assertEqual(plan.changed, 2)
+
+    def test_images_mode_default_four_digits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "pending"
+            make(work / "Book", ["x.png", "y.png"])
+            plan = build_plan(work, mode="images", renumber=True, start=1, width=4)
+            self.assertEqual([p.target.name for p in plan.pairs], ["0001.png", "0002.png"])
+
 
 @unittest.skipIf(QApplication is None, "PySide6 not installed")
 class SimpleRenamePageTests(unittest.TestCase):
@@ -125,28 +151,45 @@ class SimpleRenamePageTests(unittest.TestCase):
             time.sleep(0.01)
         return bool(cond())
 
-    def test_page_preview_controls(self):
+    def test_page_unified_modes(self):
         from eh_pipeline.config import Config
         from eh_pipeline.gui.simple_rename_page import SimpleRenamePage
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             work = root / "pending"
+            inbox = root / "inbox"
             make(work / "Book", ["x.png", "y.png"])
+            inbox.mkdir(parents=True)
+            (inbox / "(C99) [Circle (Artist)] Title [Chinese].zip").write_bytes(b"x")
+            (inbox / "[Circle] Title [Colorized].zip").write_bytes(b"y")
             cfg = Config({
                 "app": {"data_dir": str(root / "data")},
-                "archive_processing": {"work_dir": str(work), "output_dir": str(root / "out")},
+                "archive_processing": {
+                    "input_dir": str(inbox), "work_dir": str(work),
+                    "output_dir": str(root / "out"),
+                },
             }, root)
             page = SimpleRenamePage(cfg)
+            app = self.app
             self.assertIsNone(page.plan)  # lazy: no scan in constructor
+            self.assertEqual(page.mode_combo.currentData(), "archives")
+            # default archives mode: name rules visible, numbering hidden
+            self.assertFalse(page.name_row_widget.isHidden())
+            self.assertTrue(page.number_row_widget.isHidden())
+            self.assertFalse(page.rules_panel.isHidden())
             page.refresh_preview()
             self.assertTrue(self._wait(lambda: page.plan is not None and page.plan.total == 2))
-            app = self.app
             app.processEvents()
+            targets = {p.source.name: p.target.name for p in page.plan.pairs}
+            self.assertEqual(targets["(C99) [Circle (Artist)] Title [Chinese].zip"],
+                             "[Circle (Artist)] Title.zip")
+            self.assertEqual(targets["[Circle] Title [Colorized].zip"],
+                             "[Circle] Title 全彩.zip")
             self.assertEqual(page.table.rowCount(), 2)
             self.assertTrue(page.apply_btn.isEnabled())
             self.assertFalse(page.undo_btn.isEnabled())
-            # ruleset editor is visible only while "② 替换 / 删除" is checked
+            # ruleset editor visible only while "② 替换 / 删除" is checked; collapsible
             self.assertFalse(page.rules_panel.isHidden())
             page.replace_chk.setChecked(False)
             app.processEvents()
@@ -155,7 +198,6 @@ class SimpleRenamePageTests(unittest.TestCase):
             app.processEvents()
             self.assertFalse(page.rules_panel.isHidden())
             self.assertFalse(page.rules_body.isHidden())
-            # collapsible header: body hides, header (panel) stays visible
             page.rules_toggle_btn.setChecked(False)
             app.processEvents()
             self.assertTrue(page.rules_body.isHidden())
@@ -163,16 +205,34 @@ class SimpleRenamePageTests(unittest.TestCase):
             page.rules_toggle_btn.setChecked(True)
             app.processEvents()
             self.assertFalse(page.rules_body.isHidden())
-            # turning renumber off -> debounced auto preview shows cleaned names instead
-            page.renumber_chk.setChecked(False)
-            self.assertTrue(self._wait(lambda: page.plan is not None and page.plan.changed == 0))
-            app.processEvents()
-            self.assertEqual(page.table.rowCount(), 0)
-            self.assertFalse(page.apply_btn.isEnabled())
-            # folder mode disables renumber control
+
+            # folders mode: names only, no numbering, no ruleset visible
             page.mode_combo.setCurrentIndex(page.mode_combo.findData("folders"))
             app.processEvents()
-            self.assertFalse(page.renumber_chk.isEnabled())
+            self.assertFalse(page.name_row_widget.isHidden())
+            self.assertTrue(page.number_row_widget.isHidden())
+            self.assertTrue(page.clean_chk.isEnabled())
+
+            # images mode: only sequential numbering 0001, 0002, ... (4 digits default)
+            page.mode_combo.setCurrentIndex(page.mode_combo.findData("images"))
+            self.assertTrue(self._wait(
+                lambda: page.plan is not None and page.plan.total == 2
+                and page.plan.changed == 2
+                and [p.target.name for p in page.plan.pairs] == ["0001.png", "0002.png"]
+            ))
+            app.processEvents()
+            self.assertTrue(page.name_row_widget.isHidden())
+            self.assertFalse(page.number_row_widget.isHidden())
+            self.assertTrue(page.rules_panel.isHidden())
+            self.assertFalse(page.clean_chk.isEnabled())
+            self.assertFalse(page.replace_chk.isEnabled())
+            self.assertEqual(page.width_spin.value(), 4)
+            self.assertTrue(page.apply_btn.isEnabled())
+            page.width_spin.setValue(3)
+            self.assertTrue(self._wait(
+                lambda: page.plan is not None
+                and [p.target.name for p in page.plan.pairs] == ["001.png", "002.png"]
+            ))
             page.shutdown()
             page.close()
 
@@ -184,10 +244,16 @@ class SimpleRenamePageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             work = root / "pending"
+            inbox = root / "inbox"
             make(work / "Book", ["x.png"])
+            inbox.mkdir(parents=True)
+            (inbox / "x.zip").write_bytes(b"x")
             cfg = Config({
                 "app": {"data_dir": str(root / "data")},
-                "archive_processing": {"work_dir": str(work), "output_dir": str(root / "out")},
+                "archive_processing": {
+                    "input_dir": str(inbox), "work_dir": str(work),
+                    "output_dir": str(root / "out"),
+                },
             }, root)
             page = SimpleRenamePage(cfg)
             self.assertEqual(page.ruleset_combo.count(), 1)
@@ -196,7 +262,6 @@ class SimpleRenamePageTests(unittest.TestCase):
             page._new_ruleset()
             self.assertEqual(page.ruleset_combo.count(), 2)
             self.assertEqual(page.rules_table.rowCount(), 1)
-            page.renumber_chk.setChecked(False)
             page.rules_table.item(0, 0).setText("x")
             page.rules_table.item(0, 1).setText("renamed")
             page._rules_save_timer.stop()
@@ -210,7 +275,7 @@ class SimpleRenamePageTests(unittest.TestCase):
             page.refresh_preview()
             self.assertTrue(self._wait(
                 lambda: page.plan is not None and page.plan.changed == 1
-                and page.plan.pairs[0].target.name == "renamed.png"
+                and page.plan.pairs[0].target.name == "renamed.zip"
             ))
             # switch back to rule set 1 -> default [Colorized] etc., no "x" rule
             idx = page.ruleset_combo.findData("规则集1")
