@@ -146,6 +146,23 @@ class SimpleRenamePageTests(unittest.TestCase):
             self.assertEqual(page.table.rowCount(), 2)
             self.assertTrue(page.apply_btn.isEnabled())
             self.assertFalse(page.undo_btn.isEnabled())
+            # ruleset editor is visible only while "② 替换 / 删除" is checked
+            self.assertFalse(page.rules_panel.isHidden())
+            page.replace_chk.setChecked(False)
+            app.processEvents()
+            self.assertTrue(page.rules_panel.isHidden())
+            page.replace_chk.setChecked(True)
+            app.processEvents()
+            self.assertFalse(page.rules_panel.isHidden())
+            self.assertFalse(page.rules_body.isHidden())
+            # collapsible header: body hides, header (panel) stays visible
+            page.rules_toggle_btn.setChecked(False)
+            app.processEvents()
+            self.assertTrue(page.rules_body.isHidden())
+            self.assertFalse(page.rules_panel.isHidden())
+            page.rules_toggle_btn.setChecked(True)
+            app.processEvents()
+            self.assertFalse(page.rules_body.isHidden())
             # turning renumber off -> debounced auto preview shows cleaned names instead
             page.renumber_chk.setChecked(False)
             self.assertTrue(self._wait(lambda: page.plan is not None and page.plan.changed == 0))

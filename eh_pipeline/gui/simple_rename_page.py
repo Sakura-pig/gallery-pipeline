@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QInputDialog, QLabel,
     QMessageBox, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..config import Config
@@ -120,6 +120,26 @@ class SimpleRenamePage(QWidget):
         numrow.addStretch(1)
         rl.addLayout(numrow)
 
+        # Ruleset editor is shown only while ② 替换 / 删除 is checked, and can be
+        # collapsed with its header button to give the preview table more room.
+        self.rules_panel = QWidget()
+        rpanel = QVBoxLayout(self.rules_panel)
+        rpanel.setContentsMargins(0, 0, 0, 0)
+        rpanel.setSpacing(4)
+        self.rules_toggle_btn = QToolButton()
+        self.rules_toggle_btn.setCheckable(True)
+        self.rules_toggle_btn.setChecked(True)
+        self.rules_toggle_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.rules_toggle_btn.setArrowType(Qt.ArrowType.DownArrow)
+        self.rules_toggle_btn.setToolTip("展开或收起规则集编辑区")
+        self.rules_toggle_btn.toggled.connect(self._set_rules_expanded)
+        rpanel.addWidget(self.rules_toggle_btn)
+        self.rules_body = QWidget()
+        body = QVBoxLayout(self.rules_body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(4)
+        self._set_rules_expanded(True)
+
         setrow = QHBoxLayout()
         setrow.setSpacing(6)
         setrow.addWidget(QLabel("替换规则集"))
@@ -149,7 +169,7 @@ class SimpleRenamePage(QWidget):
         self.rules_saved_label = QLabel("")
         self.rules_saved_label.setStyleSheet("color:#8a7b56;")
         setrow.addWidget(self.rules_saved_label)
-        rl.addLayout(setrow)
+        body.addLayout(setrow)
 
         rulebar = QHBoxLayout()
         rulebar.setSpacing(6)
@@ -163,7 +183,7 @@ class SimpleRenamePage(QWidget):
         rulebar.addWidget(self.del_rule_btn)
         rulebar.addWidget(hint("「文本」按字面查找替换；「正则」支持 Python 正则与 \\1 反向引用；替换为留空即删除。可混合使用。"))
         rulebar.addStretch(1)
-        rl.addLayout(rulebar)
+        body.addLayout(rulebar)
 
         self.rules_table = QTableWidget(0, 3)
         self.rules_table.setHorizontalHeaderLabels(["查找（文本或正则）", "替换为（留空 = 删除）", "方式"])
@@ -184,10 +204,13 @@ class SimpleRenamePage(QWidget):
         self.rules_table.setMinimumHeight(120)
         self.rules_table.setMaximumHeight(190)
         self.rules_table.itemChanged.connect(self._on_rules_edited)
-        rl.addWidget(self.rules_table)
-        rl.addWidget(hint(PRESET_NOTE))
+        body.addWidget(self.rules_table)
+        body.addWidget(hint(PRESET_NOTE))
+        rpanel.addWidget(self.rules_body)
+        rl.addWidget(self.rules_panel)
 
         self._reload_rulesets_ui()
+        self._update_rules_visibility()
         layout.addWidget(rules)
 
         self.summary = QLabel("尚未生成预览")
@@ -214,6 +237,7 @@ class SimpleRenamePage(QWidget):
         self.mode_combo.currentIndexChanged.connect(self._on_options_changed)
         self.clean_chk.toggled.connect(self._on_options_changed)
         self.replace_chk.toggled.connect(self._on_options_changed)
+        self.replace_chk.toggled.connect(self._on_replace_toggled)
         self.renumber_chk.toggled.connect(self._on_options_changed)
         self.start_spin.valueChanged.connect(self._on_options_changed)
         self.width_spin.valueChanged.connect(self._on_options_changed)
@@ -233,6 +257,8 @@ class SimpleRenamePage(QWidget):
         }
 
     def _update_controls(self) -> None:
+        if hasattr(self, "rules_panel"):
+            self._update_rules_visibility()
         is_files = self.mode_combo.currentData() == "files"
         self.renumber_chk.setEnabled(is_files)
         renumber_on = is_files and self.renumber_chk.isChecked()
@@ -252,6 +278,31 @@ class SimpleRenamePage(QWidget):
         self._update_controls()
         if self._loaded:
             self._debounce.start()
+
+    # ------------------------------------------------------------- collapsible ruleset
+    def _set_rules_expanded(self, expanded: bool) -> None:
+        expanded = bool(expanded)
+        self.rules_body.setVisible(expanded)
+        self.rules_toggle_btn.setArrowType(
+            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        )
+        self.rules_toggle_btn.setText(
+            "替换 / 删除规则集（点击折叠）" if expanded
+            else "替换 / 删除规则集（已折叠，点击展开）"
+        )
+
+    def _update_rules_visibility(self) -> None:
+        checked = self.replace_chk.isChecked()
+        self.rules_panel.setVisible(checked)
+        if checked:
+            self._set_rules_expanded(self.rules_toggle_btn.isChecked())
+        else:
+            self.rules_body.setVisible(False)
+
+    def _on_replace_toggled(self, checked: bool) -> None:
+        if checked:
+            self.rules_toggle_btn.setChecked(True)
+        self._update_rules_visibility()
 
     # ------------------------------------------------------------- rule sets
     def _make_mode_combo(self, regex: bool) -> QComboBox:
