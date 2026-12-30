@@ -229,9 +229,13 @@ class SimpleRenamePageTests(unittest.TestCase):
             self.assertEqual(page.width_spin.value(), 4)
             self.assertTrue(page.apply_btn.isEnabled())
             page.width_spin.setValue(3)
+            # stale preview is invalidated immediately: Apply stays disabled until refreshed
+            self.assertFalse(page.apply_btn.isEnabled())
+            self.assertIsNone(page.plan)
             self.assertTrue(self._wait(
                 lambda: page.plan is not None
                 and [p.target.name for p in page.plan.pairs] == ["001.png", "002.png"]
+                and page.apply_btn.isEnabled()
             ))
             page.shutdown()
             page.close()

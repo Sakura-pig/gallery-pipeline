@@ -295,9 +295,17 @@ class SimpleRenamePage(QWidget):
         has_changes = bool(self.plan and self.plan.changed > 0 and self.plan.conflicts == 0)
         self.apply_btn.setEnabled(not busy and has_changes)
 
+    def _invalidate_preview(self, message: str = "设置已变更，正在刷新预览…") -> None:
+        """Drop a stale plan immediately so Apply cannot use old options."""
+        self.plan = None
+        self.apply_btn.setEnabled(False)
+        if message:
+            self.summary.setText(message)
+
     def _on_options_changed(self, *_args) -> None:
         self._update_controls()
         if self._loaded:
+            self._invalidate_preview()
             self._debounce.start()
 
     # ------------------------------------------------------------- collapsible ruleset
@@ -388,7 +396,8 @@ class SimpleRenamePage(QWidget):
             return
         self.rules_saved_label.setText("未保存…")
         self._rules_save_timer.start()
-        if self._loaded and self.replace_chk.isChecked():
+        if self._loaded and self.replace_chk.isChecked() and not self._is_images_mode():
+            self._invalidate_preview("规则已修改，正在刷新预览…")
             self._debounce.start()
 
     def _save_ruleset(self, trigger_preview: bool = False) -> None:
@@ -422,6 +431,7 @@ class SimpleRenamePage(QWidget):
         except Exception:  # noqa: BLE001
             pass
         self._load_rules_table(self.rule_store.get(name))
+        self._invalidate_preview("正在切换规则集…")
         if self._loaded:
             self.refresh_preview()
 
